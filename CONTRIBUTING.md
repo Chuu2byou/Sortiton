@@ -33,7 +33,7 @@ python3 -c "import sortiton, sortiton.cli, sortiton.gui.app"
 python3 -m pytest                                 # GUI test skips without display
 xvfb-run -a python3 -m pytest                     # with a display: GUI too
 python3 sortiton.py --help
-python3 sortiton.py rules --builtin
+python3 sortiton.py rules
 python3 sortiton.py export --help
 pylint sortiton sortiton_gui.py tests tools
 pylint sortiton.py
@@ -144,7 +144,7 @@ The scripts in the main folder are entry points; the logic lives in the
 | Goal | File |
 | --- | --- |
 | Fix your own artist/genre | **`my_rules.ini`** (no code change needed) |
-| Extend the built-in rules | `sortiton/rules.py` (`GENRE_ALIASES`, `ARTIST_FIXES`) |
+| Change the shipped default rules | `sortiton/i18n.py` (`rules.defaults.body`) |
 | Change command behaviour | `sortiton/tasks.py` |
 | Change a visible text / add a language | `sortiton/i18n.py` |
 | Appearance (colours/fonts) | `sortiton/gui/design.py` |

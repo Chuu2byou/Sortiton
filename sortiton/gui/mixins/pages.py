@@ -85,18 +85,20 @@ class PageMixin(GuiBase):
         self._page_header(page, 0, i18n.t(f"gui.tab.{key}"), i18n.t(f"gui.hint.{key}"))
         self._folder_card(page, 1, key, [
             (i18n.t("gui.label.source_folder"), getattr(self, feature.source_var)),
-            (i18n.t("gui.label.target_folder"), getattr(self, feature.target_var)),
+            (i18n.t(f"gui.label.target_folder.{key}")
+             if f"gui.label.target_folder.{key}" in i18n.catalog(i18n.get_language())
+             else i18n.t("gui.label.target_folder"),
+             getattr(self, feature.target_var)),
         ])
         options = self._card(page, 2, i18n.t("gui.section.options"))
         if feature.pattern_var:
             self._pattern_row(options, 0, getattr(self, feature.pattern_var))
-        self._mode_row(options, 2 if feature.pattern_var else 0,
-                       getattr(self, feature.mode_var))
+        if feature.show_mode:
+            self._mode_row(options, 2 if feature.pattern_var else 0,
+                           getattr(self, feature.mode_var))
         if feature.show_pattern_hint:
             self._hint(options, 4, i18n.t("gui.hint.rename_placeholders"))
-        if feature.show_rules:
-            self._rules_card(page, 3)
-        self._preview_card(page, 4 if feature.show_rules else 3, key)
+        self._preview_card(page, 3, key)
         run = getattr(self, feature.run_method)
         self._actions(key, preview=lambda: run(False), execute=lambda: run(True),
                       execute_text=i18n.t(feature.execute_key))

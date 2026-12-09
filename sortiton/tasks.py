@@ -25,7 +25,7 @@ from .paths import PathProblem, check_core_paths
 from .output import (banner, clear_stats, colorize, current_run_context,
                      message, progress, report_plan, report_stats,
                      require_run_context, submit_with_context)
-from .rules import (builtin_rules_text, clean_artist, clean_genre, clean_text_field,
+from .rules import (clean_artist, clean_genre, clean_text_field,
                     load_custom_rules, rules_summary, rules_template)
 from .rules import snapshot as rules_snapshot
 from .settings import resolve_track_format
@@ -252,12 +252,79 @@ def _finish(key: str, fields: dict, *, changed: int, errors: int, applied: bool,
     message(_SUMMARY_LINE)
 
 
+def _copy_tree(files: list[Path], root: Path, target: Path, apply: bool,
+               cancel) -> tuple[dict[Path, Path], int]:
+    """Copy every file into ``target`` keeping the structure; returns (map, errors).
+
+    The source is never touched. Existing files in ``target`` are kept and the
+    new copy gets a free name, so a second run never overwrites the first.
+    """
+    mapping: dict[Path, Path] = {}
+    if not files:
+        return mapping, 0
+    if not apply:
+        for path in files:
+            try:
+                relative = path.relative_to(root)
+            except ValueError:
+                relative = Path(path.name)
+            message(f"  {path.name}  ->  {_target_name(target, target / relative)}")
+        return mapping, 0
+
+    errors = 0
+    lock = threading.Lock()
+
+    def copy(path: Path) -> None:
+        nonlocal errors
+        cancel.check()
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            relative = Path(path.name)
+        destination = free_target(target / relative, set())
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            cancel.check()
+            _no_clobber_copy(path, destination)
+            journal.record_move("copy", path, destination, mode="copy")
+            with lock:
+                mapping[path] = destination
+                message(f"  {path.name}  ->  {_target_name(target, destination)}")
+        except Cancelled:
+            raise
+        except Exception as error:
+            journal.record_failure("copy", error, source=str(path),
+                                   target=str(destination))
+            with lock:
+                errors += 1
+                message(i18n.t("task.error.file", name=path.name, error=error))
+
+    pool = ThreadPoolExecutor(max_workers=COPY_WORKERS)
+    futures = [submit_with_context(pool, copy, path) for path in files]
+    try:
+        for done, future in enumerate(as_completed(futures), start=1):
+            cancel.check()
+            future.result()
+            progress(done, len(files), i18n.t("task.progress.copying"))
+    except Cancelled:
+        for future in futures:
+            future.cancel()
+        raise
+    finally:
+        pool.shutdown(wait=True)
+    return mapping, errors
+
+
 def cmd_tags(args: CmdArgs) -> int:
-    """Clean the tags of every audio file below ``args.folder``."""
+    """Clean the tags of every audio file below ``args.folder``.
+
+    Without a target the files are cleaned in place. With a target the whole
+    folder is copied there first and only the copies are cleaned, so the
+    source keeps its original tags.
+    """
     require_run_context()
     cancel = getattr(args, "cancel", NO_CANCEL)
-    move = bool(getattr(args, "move", False))
-    if not _check_task_paths("tags", args.folder, getattr(args, "target", None), move):
+    if not _check_task_paths("tags", args.folder, getattr(args, "target", None)):
         return 2
     root = Path(args.folder).expanduser()
     target = Path(args.target).expanduser() if getattr(args, "target", None) else None
@@ -267,12 +334,25 @@ def cmd_tags(args: CmdArgs) -> int:
     total = len(files)
     message(i18n.t("task.label.folder", value=root))
     if target is not None:
-        message(i18n.t("task.label.target", value=target))
-        message(i18n.t("task.label.mode",
-                       value=i18n.t("task.action.move") if move
-                       else i18n.t("task.action.copy")))
+        message(i18n.t("task.label.copy_target", value=target))
     message(i18n.t("task.label.files", value=total))
     message()
+
+    copied = 0
+    if target is not None:
+        try:
+            mapping, copy_errors = _copy_tree(files, root, target, bool(args.apply), cancel)
+        except Cancelled:
+            message(i18n.t("task.cancelled"))
+            return 130
+        if copy_errors:
+            message(i18n.t("task.copy.aborted"))
+            return 2
+        copied = len(mapping)
+        if args.apply:
+            files = [mapping[path] for path in files if path in mapping]
+            total = len(files)
+            message()
 
     try:
         unreadable: list[Path] = []
@@ -283,8 +363,6 @@ def cmd_tags(args: CmdArgs) -> int:
         return 130
 
     plan: list[tuple[Path, dict, dict]] = []
-    placements: list[tuple[Path, Path]] = []
-    used: set[str] = set()
     bad = set(unreadable)
     custom = rules_snapshot()
     track_format = (getattr(args, "track_format", None)
@@ -312,19 +390,11 @@ def cmd_tags(args: CmdArgs) -> int:
                 pipeline_state["tags"][path] = {**tags, **new}
                 pipeline_state["paths"].setdefault(path, path)
             diff = {k: v for k, v in new.items() if v != tags.get(k, "")}
-            destination = None
-            if target is not None:
-                destination = _placement(path, {**tags, **new}, target, used,
-                                          skip_identical=not diff)
-                if destination is not None:
-                    placements.append((path, destination))
-
-            if diff or destination is not None:
+            if diff:
                 report_plan("tags", path=path,
                             changes={key: (tags.get(key, ""), value)
                                      for key, value in diff.items()},
-                            source=str(path),
-                            target=str(destination) if destination is not None else "")
+                            source=str(path), target="")
             if not diff:
                 continue
 
@@ -409,37 +479,29 @@ def cmd_tags(args: CmdArgs) -> int:
 
     if args.apply:
         changed = done_count
-        placements = [(path, destination) for path, destination in placements
-                      if path not in failed]
 
-    placed = 0
-    if placements and target is not None:
-        try:
-            placed, place_errors = _place_files(placements, target, move,
-                                                bool(args.apply), cancel)
-        except Cancelled:
-            message(i18n.t("task.cancelled"))
-            return 130
-        errors += place_errors
-
-    if placed:
-        message(i18n.t("task.placed", count=placed))
+    if copied:
+        message(i18n.t("task.copied", count=copied))
 
     _finish("task.tags.done", {"changed": changed, "total": total},
             changed=changed, errors=errors, applied=args.apply,
             hint="task.hint.apply")
-    report_stats("tags", files=total, changed=changed, placed=placed,
+    report_stats("tags", files=total, changed=changed, copied=copied,
                  skipped=total - changed, errors=errors, applied=bool(args.apply),
                  backup=str(backup_folder) if backup_folder else "")
     return 1 if errors else 0
 
 
 def cmd_rename(args: CmdArgs) -> int:
-    """Rename the files below ``args.folder`` from their tags."""
+    """Rename the files below ``args.folder`` from their tags.
+
+    Without a target the files are renamed in place. With a target the whole
+    folder is copied there first and only the copies are renamed, so the
+    source keeps its original names.
+    """
     require_run_context()
     cancel = getattr(args, "cancel", NO_CANCEL)
-    move = bool(getattr(args, "move", False))
-    if not _check_task_paths("rename", args.folder, getattr(args, "target", None), move):
+    if not _check_task_paths("rename", args.folder, getattr(args, "target", None)):
         return 2
     root = Path(args.folder).expanduser()
     target = Path(args.target).expanduser() if getattr(args, "target", None) else None
@@ -448,14 +510,28 @@ def cmd_rename(args: CmdArgs) -> int:
     message(i18n.t("task.label.folder", value=root))
     message(i18n.t("task.label.pattern", value=args.pattern))
     if target is not None:
-        message(i18n.t("task.label.target", value=target))
-        message(i18n.t("task.label.mode",
-                       value=i18n.t("task.action.move") if move
-                       else i18n.t("task.action.copy")))
+        message(i18n.t("task.label.copy_target", value=target))
     message()
 
     files = list(iter_audio(root))
     total = len(files)
+
+    copied = 0
+    if target is not None:
+        try:
+            mapping, copy_errors = _copy_tree(files, root, target, bool(args.apply), cancel)
+        except Cancelled:
+            message(i18n.t("task.cancelled"))
+            return 130
+        if copy_errors:
+            message(i18n.t("task.copy.aborted"))
+            return 2
+        copied = len(mapping)
+        if args.apply:
+            files = [mapping[path] for path in files if path in mapping]
+            total = len(files)
+            message()
+
     try:
         unreadable: list[Path] = []
         tags_list = probe_many(files, report=lambda i, name: progress(i, total, name),
@@ -471,8 +547,6 @@ def cmd_rename(args: CmdArgs) -> int:
     for path in unreadable:
         message(i18n.t("task.error.unreadable", name=path.name))
     done = 0
-    failed: set[Path] = set()
-    placements: list[tuple[Path, Path, Path]] = []
     bad = set(unreadable)
     pipeline_state = getattr(args, "pipeline_state", None)
 
@@ -496,17 +570,7 @@ def cmd_rename(args: CmdArgs) -> int:
             else:
                 skipped += 1
 
-            destination = None
-            if target is not None:
-                destination = _placement(final, tags, target, used)
-                if destination is not None:
-                    placements.append((path, final, destination))
-
-            if target is not None:
-                if destination is not None or needs_rename:
-                    report_plan("rename", source=path,
-                                target=destination if destination is not None else final)
-            elif needs_rename:
+            if needs_rename:
                 report_plan("rename", source=path, target=final)
 
             if not needs_rename:
@@ -524,7 +588,6 @@ def cmd_rename(args: CmdArgs) -> int:
                 except Exception as error:
                     journal.record_failure("rename", error, source=str(path),
                                            target=str(final))
-                    failed.add(path)
                     errors += 1
                     message(i18n.t("task.error.file", name=path.name, error=error))
             else:
@@ -536,24 +599,12 @@ def cmd_rename(args: CmdArgs) -> int:
     if args.apply:
         renamed = done
 
-    ready = [(final, destination) for original, final, destination in placements
-             if original not in failed]
-    placed = 0
-    if ready and target is not None:
-        try:
-            placed, place_errors = _place_files(ready, target, move,
-                                                bool(args.apply), cancel)
-        except Cancelled:
-            message(i18n.t("task.cancelled"))
-            return 130
-        errors += place_errors
-
-    if placed:
-        message(i18n.t("task.placed", count=placed))
+    if copied:
+        message(i18n.t("task.copied", count=copied))
 
     _finish("task.rename.done", {"renamed": renamed, "skipped": skipped},
             changed=renamed, errors=errors, applied=args.apply)
-    report_stats("rename", files=total, changed=renamed, placed=placed,
+    report_stats("rename", files=total, changed=renamed, copied=copied,
                  skipped=skipped, errors=errors, applied=bool(args.apply))
     return 1 if errors else 0
 
@@ -776,13 +827,6 @@ def cmd_all(args: CmdArgs) -> int:
 
 def cmd_rules(args: CmdArgs) -> int:
     """Show my_rules.ini - and create the template on request."""
-    if getattr(args, "builtin", False):
-        message(builtin_rules_text())
-        message("")
-        message(i18n.t("rules.builtin.note1"))
-        message(i18n.t("rules.builtin.note2"))
-        return 0
-
     file = config.current_paths().rules_file
 
     if getattr(args, "template", False):
@@ -799,12 +843,11 @@ def cmd_rules(args: CmdArgs) -> int:
 
     message(i18n.t("rules.file", path=file))
     if not file.is_file():
-        message(i18n.t("rules.status.missing"))
-        message()
-        message(i18n.t("rules.hint.create"))
-        message(i18n.t("rules.hint.gui"))
-        message(i18n.t("rules.hint.builtin"))
-        return 0
+        try:
+            atomic_write_text(file, rules_template())
+        except OSError as error:
+            message(i18n.t("rules.error.create", error=error))
+            return 2
 
     warnings = load_custom_rules()
     summary = rules_summary() or i18n.t("rules.none")

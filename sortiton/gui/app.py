@@ -42,10 +42,6 @@ class SortitonGUI(LayoutMixin, LogMixin, RunMixin, RulesMixin, SettingsMixin):
         self._rules_status: tk.StringVar | None = None
         self._rules_status_label: tk.Label | None = None
         self._rules_disk_text = ""
-        self._llm_window: tk.Toplevel | None = None
-        self._llm_text: tk.Text | None = None
-        self._llm_status: tk.StringVar | None = None
-        self._llm_status_label: tk.Label | None = None
         self._restore_window: tk.Toplevel | None = None
         self._history = LogHistory()
         self._log_lines = 0

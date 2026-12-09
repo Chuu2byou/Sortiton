@@ -49,18 +49,16 @@ class LanguageNotificationTests(unittest.TestCase):
     def test_fenster_und_eingaben_bleiben_erhalten(self):
         gui = self.gui
         gui._rules_editor()
-        gui._llm_rules_import()
         gui._open_restore()
         gui._open_preferences()
         self.root.update()
-        windows = (gui._rules_window, gui._llm_window, gui._restore_window,
+        windows = (gui._rules_window, gui._restore_window,
                    gui._prefs_window, gui.pages["tags"])
         editor = gui._rules_text
         editor.delete("1.0", "end")
         editor.insert("1.0", "nicht gespeicherter Text")
         editor.mark_set("insert", "1.5")
         editor.tag_add("sel", "1.1", "1.4")
-        gui._llm_text.insert("1.0", "Eingabe")
         gui.var_page.set("tools")
         gui._show_page("tools")
         plan = {"signature": None}
@@ -72,22 +70,25 @@ class LanguageNotificationTests(unittest.TestCase):
         geometry = gui._prefs_window.window.geometry()
         gui._language_changed("de")
         self.root.update()
-        self.assertEqual(windows, (gui._rules_window, gui._llm_window, gui._restore_window,
+        self.assertEqual(windows, (gui._rules_window, gui._restore_window,
                                    gui._prefs_window, gui.pages["tags"]))
         self.assertIs(gui._plans["tags"], plan)
         self.assertEqual(gui.var_page.get(), "tools")
         self.assertEqual(editor.get("1.0", "end-1c"), "nicht gespeicherter Text")
         self.assertEqual(editor.index("insert"), "1.5")
         self.assertEqual((editor.index("sel.first"), editor.index("sel.last")), ("1.1", "1.4"))
-        self.assertEqual(gui._llm_text.get("1.0", "end-1c"), "Eingabe")
         self.assertEqual(gui._prefs_window.window.title(), i18n.t("gui.settings.title"))
         self.assertEqual(gui._prefs_window.window.geometry(), geometry)
         self.assertEqual(gui._rules_window.title(), i18n.t("gui.rules.editor.title"))
-        self.assertEqual(dict(tabs._items)["tags"], i18n.t("gui.tab.tags"))
+        visible = dict(tabs._items)
+        self.assertEqual(visible["all"], i18n.t("gui.tab.all"))
+        self.assertEqual(visible["tags"], i18n.t("gui.tab.tags"))
         self.assertEqual(gui._settings_button._text, "⚙  " + i18n.t("gui.button.settings"))
         self.assertEqual(len(gui.var_page.trace_info()), trace_count)
         gui._language_changed("en")
-        self.assertEqual(dict(tabs._items)["tags"], i18n.t("gui.tab.tags"))
+        visible = dict(tabs._items)
+        self.assertEqual(visible["all"], i18n.t("gui.tab.all"))
+        self.assertEqual(visible["tags"], i18n.t("gui.tab.tags"))
 
     def test_benachrichtigung_meldet_zerstoerte_widgets_ab(self):
         gc.collect()

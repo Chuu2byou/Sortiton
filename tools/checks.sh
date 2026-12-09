@@ -97,7 +97,7 @@ else
     skip "pytest" "not installed - run: pip install -r requirements-dev.txt"
 fi
 run "cli: --help" python3 sortiton.py --help
-run "cli: rules --builtin" python3 sortiton.py rules --builtin
+run "cli: rules" python3 sortiton.py rules
 run "cli: export --help" python3 sortiton.py export --help
 run "cli: fixes --help" python3 sortiton.py fixes --help
 run "cli: dedupe --help" python3 sortiton.py dedupe --help

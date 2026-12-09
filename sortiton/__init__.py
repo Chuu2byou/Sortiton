@@ -20,7 +20,7 @@ from .output import (FilePlanEvent, PlanEvent, RunContext, RunReport, TagPlanEve
                      banner, close_log_file, current_run_context, latest_log_file,
                      message, open_log_file, progress, report_plan, report_stats,
                      require_run_context, submit_with_context, use_run_context)
-from .rules import (builtin_rules_text, clean_artist, clean_genre, clean_text_field,
+from .rules import (clean_artist, clean_genre, clean_text_field,
                     load_custom_rules, rules_status, rules_summary, rules_template)
 from .tags import probe_many, probe_tags, write_tags
 from .tasks import (CmdArgs, cmd_all, cmd_rename, cmd_restore, cmd_rules, cmd_scan,
@@ -53,7 +53,6 @@ __all__ = [
     "TagPlanEvent",
     "banner",
     "build_name",
-    "builtin_rules_text",
     "clean_artist",
     "clean_genre",
     "clean_text_field",

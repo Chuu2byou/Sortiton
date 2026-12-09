@@ -243,7 +243,7 @@ def test_round_button_ignores_key_repeat(tk_root) -> None:
 
 
 def test_every_gui_operation_refuses_target_inside_source(tk_root) -> None:
-    """Tags and rename also reject the source folder as a target."""
+    """Every page rejects the source folder as a target."""
     import unittest.mock as mock
 
     from sortiton.gui.app import SortitonGUI
@@ -278,6 +278,25 @@ def test_every_gui_operation_refuses_target_inside_source(tk_root) -> None:
         check("an empty target keeps in-place runs possible", start.call_count == 2,
               str(start.call_count))
         check("in-place runs show no warning", not warning.called)
+
+
+def test_tags_page_has_no_sort_mode(tk_root) -> None:
+    """Clean tags never sorts: no copy/move switch and no move argument."""
+    import unittest.mock as mock
+
+    from sortiton.gui.app import SortitonGUI
+
+    gui = SortitonGUI(tk_root)
+    with tempfile.TemporaryDirectory() as tmp:
+        gui.var_tags_folder.set(tmp)
+        gui.var_tags_target.set("")
+        gui.var_tags_mode.set("move")
+        with mock.patch.object(gui, "_start") as start:
+            gui._run_tags(False)
+        check("tags starts", start.called)
+        args = start.call_args.args[3]
+        check("tags passes no move flag", not hasattr(args, "move"), str(vars(args)))
+        check("tags keeps the target empty", args.target is None, str(args.target))
 
 
 def test_screenshot_guard() -> None:
@@ -719,62 +738,6 @@ def test_gui(tk_root) -> None:
                       gui.last_path == outdir.resolve(), str(gui.last_path))
                 check("tools export wrote a report", (outdir / "00_prompt.md").is_file())
 
-        # Validate pasted LLM output and pass it to the rules editor;
-        # my_rules.ini is written only when saved there.
-        rules_file = config.RULES_FILE
-        existed = rules_file.exists()
-        gui._llm_rules_import()
-        root.update()
-        check("llm paste dialog builds",
-              gui._llm_window is not None and bool(gui._llm_window.winfo_exists()))
-        gui._llm_text.delete("1.0", "end")
-        gui._llm_text.insert(
-            "1.0", "Sure:\n\n```ini\n[Artist]\nDJ Example = Example DJ\n```\n")
-        gui._llm_rules_apply()
-        root.update()
-        check("llm apply opens the pre-filled rules editor",
-              gui._rules_text is not None
-              and "DJ Example = Example DJ" in gui._rules_text.get("1.0", "end-1c"))
-        check("llm apply never saves on its own", rules_file.exists() == existed)
-
-        # The second import targets an already open editor and asks
-        # ("Replace text?") first. Without a user, this prompt waits forever:
-        # CI used to hang here until the timeout. The test supplies the
-        # response instead of opening a dialog.
-        from sortiton.gui.mixins import rules as gui_rules
-
-        gui._llm_text.delete("1.0", "end")
-        gui._llm_text.insert("1.0", "```ini\n[Genre]\nbroken\n```\n")
-        with mock.patch.object(gui_rules, "_ask_yes_no", return_value=True) as confirm:
-            gui._llm_rules_apply()
-            root.update()
-        check("llm apply asks before it replaces the editor text", confirm.called)
-        # The warning is logged before the prompt; comparing editor contents
-        # confirms that the block was actually passed through.
-        check("llm apply reports warnings in the log",
-              any("broken" in line for line in gui._log_history))
-        editor_text = gui._rules_text.get("1.0", "end-1c")
-        check("a confirmed import replaces the editor text",
-              "broken" in editor_text and "DJ Example" not in editor_text,
-              editor_text)
-
-        gui._llm_text.delete("1.0", "end")
-        gui._llm_text.insert("1.0", "```ini\n[Artist]\nOther = Artist\n```\n")
-        with mock.patch.object(gui_rules, "_ask_yes_no", return_value=False):
-            gui._llm_rules_apply()
-            root.update()
-        editor_text = gui._rules_text.get("1.0", "end-1c")
-        check("a declined import keeps the editor text",
-              "broken" in editor_text and "Other = Artist" not in editor_text,
-              editor_text)
-        check("the rules editor is never saved automatically",
-              rules_file.exists() == existed)
-
-        if gui._llm_window is not None and gui._llm_window.winfo_exists():
-            gui._llm_window.destroy()
-        if gui._rules_window is not None and gui._rules_window.winfo_exists():
-            gui._rules_window.destroy()
-
         # WM_DELETE_WINDOW: a running task is cancelled, not killed mid-write.
         from sortiton.cancel import CancelToken
 
@@ -842,8 +805,6 @@ def test_gui_aux_windows_follow_language(tk_root) -> None:
 
             gui._rules_editor()
             gui._set_editor_text("# keep this text\n")
-            gui._llm_rules_import()
-            gui._llm_text.insert("1.0", "pasted answer")
             root.update()
             gui._open_restore()
             root.update()
@@ -852,7 +813,6 @@ def test_gui_aux_windows_follow_language(tk_root) -> None:
             root.update()
             old_prefs = gui._prefs_window
             old_rules = gui._rules_window
-            old_llm = gui._llm_window
             old_restore = gui._restore_window
             old_page = gui.pages["tags"]
             check("the settings window is open", old_prefs is not None)
@@ -867,13 +827,6 @@ def test_gui_aux_windows_follow_language(tk_root) -> None:
             check("the rules text survived",
                   gui._rules_text is not None
                   and "# keep this text" in gui._rules_text.get("1.0", "end-1c"))
-            check("the LLM dialog uses the new language",
-                  gui._llm_window is old_llm
-                  and gui._llm_window.title() == i18n.t("gui.llm.title"),
-                  gui._llm_window.title() if gui._llm_window else "-")
-            check("the pasted LLM text survived",
-                  gui._llm_text is not None
-                  and "pasted answer" in gui._llm_text.get("1.0", "end-1c"))
             check("the restore window uses the new language",
                   gui._restore_window is old_restore
                   and gui._restore_window.title() == i18n.t("gui.restore.title"),
@@ -889,8 +842,7 @@ def test_gui_aux_windows_follow_language(tk_root) -> None:
                     gui._prefs_window.window.destroy()
                 except tk.TclError:
                     pass
-            for window in (getattr(gui, "_llm_window", None),
-                           getattr(gui, "_rules_window", None),
+            for window in (getattr(gui, "_rules_window", None),
                            getattr(gui, "_restore_window", None)):
                 try:
                     if window is not None:
@@ -959,13 +911,10 @@ def test_gui_wide_workspace(tk_root, size) -> None:
               design.px(CONFIG_DEFAULT) <= gui._content_canvas.winfo_width()
               <= design.px(CONFIG_MAX) + 2,
               str(gui._content_canvas.winfo_width()))
-        pills = gui._rules_pills
-        check("active rule badges fit inside their card",
-              all(child.winfo_rootx() + child.winfo_width()
-                  <= pills.winfo_rootx() + pills.winfo_width() + 2
-                  and child.winfo_rooty() + child.winfo_height()
-                  <= pills.winfo_rooty() + pills.winfo_height() + 2
-                  for child in pills.winfo_children()))
+        check("custom rules button sits in the footer",
+              gui._custom_rules_button.winfo_ismapped()
+              and gui._custom_rules_button.winfo_rootx()
+              >= gui._settings_button.winfo_rootx())
         check("the workspace spans the full window width (no 1120 px cap)",
               gui._preview_area.winfo_rootx() + gui._preview_area.winfo_width()
               >= root.winfo_rootx() + root.winfo_width() - gui._outer_inset() - 2)
@@ -1002,6 +951,13 @@ def test_gui_wide_workspace(tk_root, size) -> None:
               and gui._settings_button.winfo_rooty() >= gui._workspace.winfo_rooty()
               and gui._settings_button.winfo_rootx()
               <= gui._state_dot.winfo_rootx())
+        check("custom rules sit beside settings in the footer",
+              gui._custom_rules_button.winfo_ismapped()
+              and gui._custom_rules_button.winfo_rooty()
+              == gui._settings_button.winfo_rooty()
+              and gui._settings_button.winfo_rootx()
+              + gui._settings_button.winfo_width()
+              <= gui._custom_rules_button.winfo_rootx())
         check("the progress bar stays compact on wide windows",
               gui.progress.winfo_width() <= design.px(260),
               str(gui.progress.winfo_width()))
@@ -1059,7 +1015,7 @@ def test_gui_config_column_starts_at_max_width(tk_root) -> None:
 
 @pytest.mark.gui
 def test_gui_rule_chips_have_vertical_padding(tk_root) -> None:
-    """Rule chips use fixed vertical padding and a smoothly drawn text dot."""
+    """Custom-rules footer button remains rendered in the bottom bar."""
     import tkinter as tk
 
     from sortiton.gui import design
@@ -1068,17 +1024,12 @@ def test_gui_rule_chips_have_vertical_padding(tk_root) -> None:
     gui = SortitonGUI(tk_root)
     tk_root.update()
     try:
-        pill = next(child for child in gui._rules_pills.winfo_children()
-                    if type(child).__name__ == "Pill")
-        line = pill._font.metrics("linespace")
-        check("the chip keeps its padding above and below the text",
-              pill.winfo_reqheight() >= line + 2 * design.px(6) - 1,
-              f"height={pill.winfo_reqheight()}, linespace={line}")
-        kinds = [pill.type(item) for item in pill.find_all()]
-        check("the status dot is text, so it is drawn smooth",
-              kinds.count("text") == 2, str(kinds))
-        check("the chip surface stays one polygon",
-              kinds.count("polygon") == 1, str(kinds))
+        button = gui._custom_rules_button
+        check("custom-rules footer button is mapped",
+              button.winfo_ismapped())
+        check("custom-rules footer button has a compact height",
+              design.px(30) <= button.winfo_reqheight() <= design.px(50),
+              str(button.winfo_reqheight()))
     finally:
         try:
             tk_root.destroy()

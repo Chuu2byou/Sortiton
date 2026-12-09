@@ -66,11 +66,11 @@ def test_target_inside_source_stops_all_operations() -> None:
                 all_rc = tasks.cmd_all(all_args)
 
             tags_rc = tasks.cmd_tags(SimpleNamespace(
-                folder=str(source), target=str(target), move=True, apply=True,
+                folder=str(source), target=str(target), apply=True,
                 backup=False))
             rename_rc = tasks.cmd_rename(SimpleNamespace(
                 folder=str(source), target=str(target), pattern="%title%",
-                move=True, apply=True))
+                apply=True))
 
             check(f"sort refuses {target}", sort_rc == 2, str(sort_rc))
             check(f"all refuses {target}", all_rc == 2, str(all_rc))
@@ -285,69 +285,76 @@ def test_tags_apply_track_format() -> None:
                   written[0].get("disc") == expected[1], str(written))
 
 
-def test_tags_with_target_copy_and_move() -> None:
-    """With a target, tags sorts files into the library (copy or move)."""
+def test_tags_with_target_cleans_only_the_copy() -> None:
+    """With a target the folder is copied there and only the copies are cleaned."""
     from sortiton import tasks
 
     tags = {"artist": "Artist ", "album_artist": "", "album": "Album",
             "title": "Track", "genre": ""}
     with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
         track = Path(src) / "track.mp3"
-        track.write_bytes(b"audio-data")
-        args = SimpleNamespace(folder=src, target=dst, move=False, apply=True, backup=False)
-        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]), \
-                mock.patch.object(tasks, "write_tags", lambda _path, _diff: True):
-            rc = tasks.cmd_tags(args)
-        check("tags with target returns 0", rc == 0, str(rc))
-        expected_dst = Path(dst) / "Artist" / "Album" / "track.mp3"
-        check("file copied to library", expected_dst.exists())
-        check("original kept on copy", track.exists())
-
-    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
-        track = Path(src) / "track.mp3"
-        track.write_bytes(b"audio-data")
-        args = SimpleNamespace(folder=src, target=dst, move=True, apply=True, backup=False)
-        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]), \
-                mock.patch.object(tasks, "write_tags", lambda _path, _diff: True):
-            rc = tasks.cmd_tags(args)
-        check("tags with target returns 0", rc == 0, str(rc))
-        expected_dst = Path(dst) / "Artist" / "Album" / "track.mp3"
-        check("file moved to library", expected_dst.exists())
-        check("original removed on move", not track.exists())
-
-
-def test_tags_with_dirty_identical_target_places_cleaned_copy() -> None:
-    """Do not skip a dirty source just because the target is identical."""
-    from sortiton import tasks
-
-    tags = {"artist": "Artist ", "album_artist": "", "album": "Album",
-            "title": "Track", "genre": ""}
-    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
-        track = Path(src) / "track.mp3"
-        track.write_bytes(b"audio-data")
-        existing = Path(dst) / "Artist" / "Album" / track.name
-        existing.parent.mkdir(parents=True)
-        existing.write_bytes(b"audio-data")
-        args = SimpleNamespace(folder=src, target=dst, move=False, apply=True,
-                               backup=False)
+        track.write_bytes(b"original")
+        args = SimpleNamespace(folder=src, target=dst, apply=True, backup=False)
 
         def clean_file(path: Path, _diff: dict) -> bool:
-            path.write_bytes(b"cleaned-audio-data")
+            path.write_bytes(b"cleaned")
             return True
 
         with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]), \
                 mock.patch.object(tasks, "write_tags", side_effect=clean_file):
             rc = tasks.cmd_tags(args)
+        check("tags with target returns 0", rc == 0, str(rc))
+        check("the source keeps the original", track.read_bytes() == b"original")
+        check("the copy holds the cleaned file",
+              (Path(dst) / "track.mp3").read_bytes() == b"cleaned")
+        check("no library folder is created", not (Path(dst) / "Artist").exists())
 
-        placed = existing.with_name("track (2).mp3")
-        check("tags with an identical old target returns 0", rc == 0, str(rc))
-        check("old target is preserved", existing.read_bytes() == b"audio-data")
-        check("cleaned copy is placed at a free name",
-              placed.exists() and placed.read_bytes() == b"cleaned-audio-data")
+
+def test_tags_with_target_copies_every_file() -> None:
+    """The whole folder is copied, not only the files with tag changes."""
+    from sortiton import tasks
+
+    tags = {"artist": "Artist", "album_artist": "", "album": "Album",
+            "title": "Track", "genre": ""}
+    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
+        (Path(src) / "Sub").mkdir()
+        clean = Path(src) / "clean.mp3"
+        clean.write_bytes(b"clean")
+        dirty = Path(src) / "Sub" / "dirty.mp3"
+        dirty.write_bytes(b"dirty")
+        args = SimpleNamespace(folder=src, target=dst, apply=True, backup=False)
+        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags), dict(tags)]), \
+                mock.patch.object(tasks, "write_tags", lambda _path, _diff: True):
+            rc = tasks.cmd_tags(args)
+        check("tags with target returns 0", rc == 0, str(rc))
+        check("the clean file is copied too", (Path(dst) / "clean.mp3").exists())
+        check("the folder structure is kept",
+              (Path(dst) / "Sub" / "dirty.mp3").exists())
 
 
-def test_rename_with_target_copy_and_move() -> None:
-    """With a target, rename renames files and sorts them into the library (copy or move)."""
+def test_tags_target_never_overwrites_an_existing_copy() -> None:
+    """A second run keeps the first copy and adds a numbered one."""
+    from sortiton import tasks
+
+    tags = {"artist": "Artist ", "album_artist": "", "album": "Album",
+            "title": "Track", "genre": ""}
+    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
+        track = Path(src) / "track.mp3"
+        track.write_bytes(b"audio-data")
+        existing = Path(dst) / "track.mp3"
+        existing.write_bytes(b"older-copy")
+        args = SimpleNamespace(folder=src, target=dst, apply=True, backup=False)
+        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]), \
+                mock.patch.object(tasks, "write_tags", lambda _path, _diff: True):
+            rc = tasks.cmd_tags(args)
+        check("tags with an existing copy returns 0", rc == 0, str(rc))
+        check("the old copy is preserved", existing.read_bytes() == b"older-copy")
+        check("the new copy gets a free name",
+              (Path(dst) / "track (2).mp3").read_bytes() == b"audio-data")
+
+
+def test_rename_with_target_renames_only_the_copy() -> None:
+    """With a target the folder is copied there and only the copies are renamed."""
     from sortiton import tasks
 
     tags = {"artist": "Artist", "album_artist": "", "album": "Album",
@@ -356,45 +363,39 @@ def test_rename_with_target_copy_and_move() -> None:
         track = Path(src) / "old.mp3"
         track.write_bytes(b"audio-data")
         args = SimpleNamespace(folder=src, target=dst, pattern="%artist% - %title%",
-                               move=False, apply=True)
+                               apply=True)
         with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]):
             rc = tasks.cmd_rename(args)
         check("rename with target returns 0", rc == 0, str(rc))
-        expected_dst = Path(dst) / "Artist" / "Album" / "Artist - Song.mp3"
-        check("renamed file copied to library", expected_dst.exists())
-        renamed_src = Path(src) / "Artist - Song.mp3"
-        check("source renamed and kept on copy", renamed_src.exists())
-
-    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
-        track = Path(src) / "old.mp3"
-        track.write_bytes(b"audio-data")
-        args = SimpleNamespace(folder=src, target=dst, pattern="%artist% - %title%",
-                               move=True, apply=True)
-        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]):
-            rc = tasks.cmd_rename(args)
-        check("rename with target returns 0", rc == 0, str(rc))
-        expected_dst = Path(dst) / "Artist" / "Album" / "Artist - Song.mp3"
-        check("renamed file moved to library", expected_dst.exists())
-        renamed_src = Path(src) / "Artist - Song.mp3"
-        check("source removed on move", not renamed_src.exists())
+        check("the copy is renamed", (Path(dst) / "Artist - Song.mp3").exists())
+        check("the source keeps its name", track.exists())
+        check("the source is not renamed",
+              not (Path(src) / "Artist - Song.mp3").exists())
+        check("no library folder is created", not (Path(dst) / "Artist").exists())
 
 
-def test_move_without_target_is_rejected() -> None:
-    """Moving without a target must not silently happen in place."""
+def test_rename_with_target_copies_every_file() -> None:
+    """The whole folder is copied, not only the files that need a new name."""
     from sortiton import tasks
 
-    with tempfile.TemporaryDirectory() as folder:
-        tags_args = SimpleNamespace(folder=folder, target=None, move=True,
-                                    apply=True, backup=False)
-        rename_args = SimpleNamespace(folder=folder, target=None, move=True,
-                                      pattern="%title%", apply=True)
-        with mock.patch.object(tasks, "probe_many") as probe:
-            tags_rc = tasks.cmd_tags(tags_args)
-            rename_rc = tasks.cmd_rename(rename_args)
-
-    check("tags rejects move without a target", tags_rc == 2, str(tags_rc))
-    check("rename rejects move without a target", rename_rc == 2, str(rename_rc))
-    check("invalid move does not scan or modify files", not probe.called)
+    tags = {"artist": "Artist", "album_artist": "", "album": "Album",
+            "title": "Song", "genre": ""}
+    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
+        (Path(src) / "Sub").mkdir()
+        already = Path(src) / "Artist - Song.mp3"
+        already.write_bytes(b"already")
+        other = Path(src) / "Sub" / "old.mp3"
+        other.write_bytes(b"other")
+        args = SimpleNamespace(folder=src, target=dst, pattern="%artist% - %title%",
+                               apply=True)
+        with mock.patch.object(tasks, "probe_many",
+                               return_value=[dict(tags), dict(tags)]):
+            rc = tasks.cmd_rename(args)
+        check("rename with target returns 0", rc == 0, str(rc))
+        check("the already correct file is copied",
+              (Path(dst) / "Artist - Song.mp3").exists())
+        check("the folder structure is kept",
+              (Path(dst) / "Sub" / "Artist - Song.mp3").exists())
 
 
 def test_rename_does_not_replace_a_racing_destination() -> None:

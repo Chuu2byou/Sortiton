@@ -453,7 +453,9 @@ def write_chunks(recs, write: Callable[[str, str], str], limit: int) -> list[str
     return names
 
 
-def prompt_text(lang: str, n_files: int, n_parts: int) -> str:
+def prompt_text(lang: str, n_files: int, n_parts: int, rules_text: str = "") -> str:
     """The LLM task text (``export.prompt``) with the placeholders filled in."""
     cols = ", ".join(f"`{c}`" for c in TSV_HEAD)
-    return i18n.t_in(lang, "export.prompt", cols=cols, n=n_files, parts=n_parts)
+    rules = rules_text.strip() or i18n.t_in(lang, "export.prompt.no_rules")
+    return i18n.t_in(lang, "export.prompt", cols=cols, n=n_files, parts=n_parts,
+                     rules=rules)

@@ -182,10 +182,18 @@ class LogMixin(GuiBase):
         footer.columnconfigure(1, weight=1)
         self._footer = footer
 
-        self._settings_button = RoundButton(footer, "⚙  " + i18n.t("gui.button.settings"),
+        left_buttons = tk.Frame(footer, bg=BACKGROUND)
+        left_buttons.grid(row=0, column=0, sticky="w")
+        self._settings_button = RoundButton(left_buttons,
+                                            "⚙  " + i18n.t("gui.button.settings"),
                                             self._open_preferences, style="normal",
                                             height=30)
         self._settings_button.grid(row=0, column=0, sticky="w")
+        self._custom_rules_button = RoundButton(
+            left_buttons, i18n.t("gui.button.custom_rules"), self._rules_editor,
+            style="normal", height=30)
+        self._custom_rules_button.grid(row=0, column=1, sticky="w",
+                                       padx=(design.px(6), 0))
 
         self._state_dot = tk.Canvas(footer, width=design.px(12), height=design.px(12),
                                     bg=BACKGROUND, highlightthickness=0, bd=0)

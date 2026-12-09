@@ -39,7 +39,7 @@ class SettingsMixin(GuiBase):
         self.var_all_target = tk.StringVar(value=folders["all_target"])
         self.var_all_pattern = tk.StringVar(value=PATTERN_DEFAULT)
         self.var_all_mode = tk.StringVar(value="copy")
-        self.var_page = tk.StringVar(value="tags")
+        self.var_page = tk.StringVar(value="all")
         self.var_language = tk.StringVar(value=i18n.get_language())
         self.var_backup = tk.BooleanVar(value=settings.resolve_backup())
         self.var_track_format = tk.StringVar(value=settings.resolve_track_format())

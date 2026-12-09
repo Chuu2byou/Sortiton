@@ -1,4 +1,4 @@
-"""Rules card, rules editor and the LLM import dialog."""
+"""Rules card and the rules editor."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .base import GuiBase
 
 
 class RulesMixin(GuiBase):
-    """Rules card, rules editor and the LLM import dialog."""
+    """Rules card and the rules editor."""
 
     def _log_rules(self, prefix: str) -> None:
         """Reload the rules; update the log and the "active rules" card."""
@@ -53,9 +53,6 @@ class RulesMixin(GuiBase):
             i18n.Label(pills, text=i18n.t("gui.pill.none"), bg=CARD, fg=TEXT_MUTED,
                      font=design.FONT_SMALL)
 
-        builtin = status["builtin_artists"] + status["builtin_genres"]
-        Pill(pills, i18n.t("gui.pill.builtin", count=builtin),
-             YELLOW if warnings else TEXT_MUTED)
         if warnings:
             Pill(pills, i18n.t("gui.pill.warnings", count=warnings), YELLOW)
         self._layout_rule_pills()
@@ -112,11 +109,14 @@ class RulesMixin(GuiBase):
         i18n.bind_title(window, i18n.t("gui.rules.editor.title"))
         window.configure(bg=BACKGROUND)
         window.transient(self.root)
-        width, height = design.px(860), design.px(640)
+        screen_width = self.root.winfo_screenwidth()
+        screen_height = self.root.winfo_screenheight()
+        width = min(design.px(1080), max(screen_width - design.px(48), design.px(720)))
+        height = min(design.px(780), max(screen_height - design.px(80), design.px(520)))
         x = max(self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2, 0)
         y = max(self.root.winfo_rooty() + (self.root.winfo_height() - height) // 2, 0)
         window.geometry(f"{width}x{height}+{x}+{y}")
-        window.minsize(design.px(640), design.px(440))
+        window.minsize(min(design.px(760), width), min(design.px(520), height))
         window.columnconfigure(0, weight=1)
         window.rowconfigure(1, weight=1)
 
@@ -177,8 +177,6 @@ class RulesMixin(GuiBase):
         buttons.grid(row=1, column=0, sticky="e", pady=(design.px(10), 0))
         RoundButton(buttons, i18n.t("gui.button.insert_template"), self._insert_template,
                     style="quiet", height=34).pack(side="left")
-        RoundButton(buttons, i18n.t("gui.button.builtin_rules"), self._insert_builtin,
-                    style="quiet", height=34).pack(side="left", padx=(design.px(8), 0))
         RoundButton(buttons, i18n.t("gui.button.reload"), self._reload_rules,
                     style="quiet", height=34).pack(side="left", padx=(design.px(8), 0))
         RoundButton(buttons, i18n.t("gui.button.system_editor"), self._open_system_editor,
@@ -267,109 +265,6 @@ class RulesMixin(GuiBase):
         self._rules_disk_text = disk
         self._set_rules_status(i18n.t("gui.rules.status.reloaded"), GREEN)
 
-    def _llm_rules_import(self) -> None:
-        """Paste dialog: an LLM answer -> its INI block -> the rules editor."""
-        if self._llm_window is not None:
-            try:
-                if self._llm_window.winfo_exists():
-                    self._llm_window.lift()
-                    self._llm_window.focus_set()
-                    return
-            except tk.TclError:
-                pass
-            self._llm_window = None
-
-        window = tk.Toplevel(self.root)
-        self._llm_window = window
-        i18n.bind_title(window, i18n.t("gui.llm.title"))
-        window.configure(bg=BACKGROUND)
-        window.transient(self.root)
-        width, height = design.px(780), design.px(520)
-        x = max(self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2, 0)
-        y = max(self.root.winfo_rooty() + (self.root.winfo_height() - height) // 2, 0)
-        window.geometry(f"{width}x{height}+{x}+{y}")
-        window.minsize(design.px(560), design.px(340))
-        window.columnconfigure(0, weight=1)
-        window.rowconfigure(1, weight=1)
-
-        header = tk.Frame(window, bg=BACKGROUND)
-        header.grid(row=0, column=0, sticky="ew", padx=design.px(20),
-                    pady=(design.px(16), design.px(8)))
-        i18n.Label(header, text=i18n.t("gui.llm.hint"), font=design.FONT_SMALL,
-                 bg=BACKGROUND, fg=TEXT_MUTED, wraplength=design.px(720),
-                 justify="left").grid(row=0, column=0, sticky="w")
-
-        frame = tk.Frame(window, bg=LOG_BG, highlightthickness=1,
-                         highlightbackground=BORDER, bd=0)
-        frame.grid(row=1, column=0, sticky="nsew", padx=design.px(20))
-        frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(0, weight=1)
-        self._llm_text = tk.Text(frame, wrap="none", undo=True, bg=LOG_BG, fg=LOG_TEXT,
-                                 insertbackground=TEXT, selectbackground=ACCENT,
-                                 relief="flat", bd=0, highlightthickness=0,
-                                 font=design.FONT_MONO, padx=design.px(12),
-                                 pady=design.px(10))
-        y_scroll = ttk.Scrollbar(frame, orient="vertical", command=self._llm_text.yview,
-                                 style="Dark.Vertical.TScrollbar")
-        x_scroll = ttk.Scrollbar(frame, orient="horizontal", command=self._llm_text.xview,
-                                 style="Dark.Horizontal.TScrollbar")
-        self._llm_text.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
-        self._llm_text.grid(row=0, column=0, sticky="nsew")
-        y_scroll.grid(row=0, column=1, sticky="ns")
-        x_scroll.grid(row=1, column=0, sticky="ew")
-
-        footer = tk.Frame(window, bg=BACKGROUND)
-        footer.grid(row=2, column=0, sticky="ew", padx=design.px(20),
-                    pady=(design.px(10), design.px(16)))
-        footer.columnconfigure(0, weight=1)
-        self._llm_status = tk.StringVar(value="")
-        self._llm_status_label = i18n.Label(footer, textvariable=self._llm_status,
-                                          bg=BACKGROUND, fg=TEXT_MUTED,
-                                          font=design.FONT_SMALL,
-                                          wraplength=design.px(720), justify="left")
-        self._llm_status_label.grid(row=0, column=0, sticky="w")
-
-        buttons = tk.Frame(footer, bg=BACKGROUND)
-        buttons.grid(row=1, column=0, sticky="e", pady=(design.px(10), 0))
-        RoundButton(buttons, i18n.t("gui.button.cancel"), window.destroy,
-                    style="normal", height=34).pack(side="left")
-        RoundButton(buttons, i18n.t("gui.button.apply_rules"), self._llm_rules_apply,
-                    style="primary", height=34).pack(side="left", padx=(design.px(8), 0))
-
-        window.bind("<Escape>", lambda _e: window.destroy())
-        window.bind("<Control-Return>", lambda _e: self._llm_rules_apply())
-
-    def _set_llm_status(self, text: str, colour: str = TEXT_MUTED) -> None:
-        if self._llm_status is not None:
-            self._llm_status.set(text)
-            if self._llm_status_label is not None:
-                variable = self._llm_status
-                callback = (lambda: variable.set(i18n.resolve(text))) \
-                    if isinstance(text, i18n.Text) else None
-                i18n.subscribe(self._llm_status_label, "status", callback)
-        if self._llm_status_label is not None:
-            try:
-                self._llm_status_label.configure(fg=colour)
-            except tk.TclError:
-                pass
-
-    def _llm_rules_apply(self) -> None:
-        """Take the pasted answer, check its INI block and open the editor."""
-        text = self._llm_text.get("1.0", "end-1c") if self._llm_text is not None else ""
-        block = rules.extract_ini_block(text)
-        if not block.strip():
-            self._set_llm_status(i18n.t("gui.llm.status.empty"), YELLOW)
-            return
-        _parsed, warnings = rules.parse_custom_rules(block)
-        for warning in warnings:
-            self._log_line(i18n.t("gui.log.rule_warning", text=warning))
-        if warnings:
-            self._set_llm_status(i18n.t("gui.llm.status.warnings", count=len(warnings)),
-                                 YELLOW)
-        else:
-            self._set_llm_status(i18n.t("gui.llm.status.ok"), GREEN)
-        self._rules_editor(block)
-
     def _insert_template(self) -> None:
         text = self._rules_text
         if text is None:
@@ -382,24 +277,15 @@ class RulesMixin(GuiBase):
         text.insert("1.0", rules.rules_template())
         self._set_rules_status(i18n.t("gui.rules.status.template"))
 
-    def _insert_builtin(self) -> None:
-        """Append the commented overview of all built-in rules."""
-        text = self._rules_text
-        if text is None:
-            return
-        marker = i18n.t("rules.overview.header1")[:24]
-        if marker in text.get("1.0", "end-1c"):
-            self._set_rules_status(i18n.t("gui.rules.status.builtin_present"))
-            return
-        text.insert("end", "\n\n" + rules.builtin_rules_text() + "\n")
-        text.see("end")
-        self._set_rules_status(i18n.t("gui.rules.status.builtin_added"))
-
     def _save_rules(self) -> None:
         text = self._rules_text
         if text is None:
             return
         content = text.get("1.0", "end-1c").rstrip() + "\n"
+        # Keep the version marker even when the user replaced every line: it
+        # tells the loader that the defaults were already offered.
+        if rules.DEFAULT_RULES_MARKER not in content:
+            content = rules.DEFAULT_RULES_MARKER + "\n" + content
 
         disk = self._read_rules_file()
         if disk is not None and disk != getattr(self, "_rules_disk_text", ""):

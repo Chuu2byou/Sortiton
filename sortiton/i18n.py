@@ -9,14 +9,12 @@ _EN: dict[str, str] = {
     "cli.description": "Clean tags, rename and sort a music library. Only --apply writes.",
     "cli.tags.help": "Clean tags (artist, album artist, title, album, genre)",
     "cli.tags.folder": "music folder (recursive)",
-    "cli.tags.target": "optional target folder to sort into",
-    "cli.tags.move": "move to target instead of copy",
+    "cli.tags.target": "optional folder: copy there and clean only the copies",
     "cli.tags.apply": "write the changes",
     "cli.rename.help": "Rename files from their tags",
     "cli.rename.folder": "music folder (recursive)",
-    "cli.rename.target": "optional target folder to sort into",
+    "cli.rename.target": "optional folder: copy there and rename only the copies",
     "cli.rename.pattern": 'name pattern (default: "%%artist%% - %%title%%")',
-    "cli.rename.move": "move to target instead of copy",
     "cli.rename.apply": "rename the files",
     "cli.sort.help": "Sort into artist/album folders",
     "cli.sort.source": "source folder (unsorted)",
@@ -32,7 +30,6 @@ _EN: dict[str, str] = {
     "cli.all.apply": "run everything",
     "cli.rules.help": "Show or create your own rules (my_rules.ini)",
     "cli.rules.template": "write the template if the file does not exist yet",
-    "cli.rules.builtin": "print an overview of all built-in rules",
     "journal.error.open": ("  ERROR: the journal could not be created - no file "
                            "was changed, because the run could not be undone."),
     "journal.error.write": ("  WARNING: the journal could not be written ({error}) - "
@@ -44,7 +41,6 @@ _EN: dict[str, str] = {
     "cli.export.help": "Read a music folder and write reports for an LLM (read only)",
     "cli.export.folder": "music folder (recursive)",
     "cli.export.output": "output folder (default: a timestamped folder under the export directory)",
-    "gui.export.output": "Output folder (leave empty to create a timestamped folder under: {path})",
     "cli.export.chunk": "characters per tracks_partNN.tsv (default: 60000)",
     "cli.export.examples": "examples per report section (default: 40)",
     "cli.export.jsonl": "also write alle_tags.jsonl with all tags",
@@ -301,21 +297,47 @@ You get the tag export of my music folder:
 - `tracks_part*.tsv` - one line per file (tab separated): {cols}
   (`path` is relative to the music folder, `sek` = duration in seconds, `cover` = j/n;
   several values of one tag are separated by " | ")
+- `alle_tags.jsonl` - every tag of every file, one JSON object per line (only with `--jsonl`)
+- `fpcalc_fehler.log` - errors of the fingerprint tool (only if they occurred)
+
+The lists in `01_*` and `02_*` are cut off after a few examples ("... (N more)").
+The TSV files are complete - use them whenever something must be exhaustive.
 
 My sorting software (Sortiton) works with rules in a `my_rules.ini`.
+
+## Rules that are already active
+Do not repeat these; only add what is missing or contradicts them.
+
+```ini
+{rules}
+```
 
 ## What I want from you
 1. **Overview:** What is the state of the library? What are the biggest issues?
 2. **Rules for `my_rules.ini`** - for recurring things (spellings of artists,
    unify genres), exactly in this format:
+   ```ini
+   [Artist]
+   Wrong Artist = Right Artist
+
+   [Artist Regex]
+   ^Wrong Artist$ = Right Artist
+
+   [Genre]
+   Wrong Genre = Right Genre
+   Junk Genre =
+
+   [Protected]
+   Simon & Garfunkel
    ```
-   [Artist]        ; Wrong = Right
-   [Artist Regex]  ; Regular expression = replacement
-   [Genre]         ; Wrong = Right   (empty right = delete genre)
-   [Protected]     ; Names that are never split/changed (e.g. "Simon & Garfunkel")
-   ```
+   `[Artist]` replaces the text **anywhere** in the value: a rule `Rock = Stone`
+   also turns "Rockstar" into "Stonestar". Use `[Artist Regex]` with `^...$`
+   when only the complete name may match.
 3. **Single corrections** for files a rule does not cover, as a semicolon CSV:
    `path;feld;alt;neu` (feld = artist, albumartist, album, title, track, disc, year, genre)
+   `alt` must match the TSV cell **exactly** - including `1/3` in `track` and the
+   raw text in `year` - otherwise the row is skipped. Save it and run
+   `sortiton fixes datei.csv --root ~/Music` (preview) or add `--apply`.
 4. **Folder/file names:** Where does the folder structure not match the tags?
    Suggest a consistent scheme.
 5. **Duplicates, samplers, missing covers/tags and track numbers** briefly prioritized.
@@ -347,6 +369,8 @@ My sorting software (Sortiton) works with rules in a `my_rules.ini`.
 There are {n} file(s) in {parts} part(s). Start with the summary.
 """,
 
+    "export.prompt.no_rules": "# (no custom rules yet - `my_rules.ini` is empty or missing)",
+
     "log.title": "# Sortiton - log",
     "log.start": "# Start   : {time}",
     "log.command": "# Command : {command}",
@@ -372,6 +396,7 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "task.label.folder": "  Folder  : {value}",
     "task.label.source": "  Source  : {value}",
     "task.label.target": "  Target  : {value}",
+    "task.label.copy_target": "  Copy to : {value}",
     "task.label.pattern": "  Pattern : {value}",
     "task.label.files": "  Files   : {value}",
     "task.diff.title": "  Planned tag changes",
@@ -388,6 +413,7 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "task.writing": "  Writing {count} file(s) …",
     "task.progress.writing": "writing …",
     "task.progress.sorting": "sorting …",
+    "task.progress.copying": "copying …",
     "task.ok": "  OK: {name}",
     "task.error.file": "  ERROR '{name}': {error}",
     "task.error.unreadable": "  SKIPPED (no reader could read it): {name}",
@@ -398,12 +424,14 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "task.backup.incomplete": ("  Backup is incomplete; no file was changed. "
                                "Partial backup: {path}"),
     "task.backup.aborted": "  Run stopped: the requested backup is not complete.",
+    "task.copy.aborted": "  Run stopped: the copy is not complete.",
     "task.backup.file_error": "  BACKUP FAILED '{name}': {error}",
     "task.scan.done": "  {files} files · {albums} albums · {artists} artists",
     "task.tags.done": "  Done. Files changed: {changed} / {total}",
     "task.rename.done": "  Renamed: {renamed}   Already correct/skipped: {skipped}",
     "task.sort.done": "  Processed: {done} / {total}   Skipped: {skipped}",
     "task.placed": "  Placed: {count}",
+    "task.copied": "  Copied: {count}",
     "task.error.count": "  Errors: {count}",
     "task.hint.apply": "  --> Append --apply to write.",
     "task.hint.apply_run": "  --> Append --apply to run it.",
@@ -426,14 +454,8 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "rules.none": "no entries (file empty or comments only)",
     "rules.warning": "  WARNING   : {text}",
     "rules.status.ok": "  Status    : in order",
-    "rules.status.missing": "  Status    : not created yet - only the built-in rules apply.",
-    "rules.hint.create": "  --> Create:  python3 sortiton.py rules --template",
-    "rules.hint.gui": "  --> Or in the GUI: the “Custom Rules …” button, top right.",
-    "rules.hint.builtin": "  --> Overview of all built-in rules:  ... rules --builtin",
-    "rules.builtin.note1": "  Your own rules (my_rules.ini) extend this list and run afterwards.",
-    "rules.builtin.note2": "  Create:  python3 sortiton.py rules --template",
-
     "rules.warn.read": "Rule file could not be read ({file}): {error}",
+    "rules.warn.write": "Rule file could not be updated ({file}): {error}",
     "rules.warn.invalid": "Rule file is invalid ({file}): {error}",
     "rules.warn.artist_no_equals": 'Artist rule "{rule}" without "=" - skipped (old = new).',
     "rules.warn.regex_no_equals": 'Regex rule "{rule}" without "=" - skipped (pattern = replacement).',
@@ -452,40 +474,45 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "rules.summary.genre": "{count} genre",
     "rules.summary.protected": "{count} protected",
 
-    "rules.overview.header1": "# -- built-in rules, always active (overview only)",
-    "rules.overview.header2": "#  Hard-coded. Your own rules (above) extend them and run AFTER",
-    "rules.overview.header3": "#  them, so they have the last word.",
-    "rules.overview.header4": "#  To keep a built-in fix away from one name, put that name under",
-    "rules.overview.header5": "#  [Protected] - it stays untouched then.",
-    "rules.overview.separator_title": ('#  Multi-value tags are read with "; " (the export '
-                                       'shows " | ");'),
-    "rules.overview.separator1": '#  [Artist] rules accept both ";" and "|".',
-    "rules.overview.separator2": '#  [Artist Regex] keeps "|" as regex alternation.',
-    "rules.overview.genre_title": "#  [Genre] spellings (case does not matter):",
-    "rules.overview.genre_fixed": "#    Fixed genre rules:",
-    "rules.overview.genre_f1": '#      - is never split at "-" (J-Pop stays J-Pop)',
-    "rules.overview.genre_f2": '#      - split at ";" and "," (also "，" and "、")',
-    "rules.overview.genre_f3": "#      - empty/duplicate parts are removed",
-    "rules.overview.artist_title": "#  [Artist] built-in corrections - applied in THIS order",
-    "rules.overview.artist_sub1": "#  (patterns are regular expressions; quoted so that spaces are clear -",
-    "rules.overview.artist_sub2": "#   the right-hand side is the literal replacement):",
-    "rules.overview.artist_sub3": "#   regex rules only run on values up to 512 characters (ReDoS guard).",
-    "rules.overview.artist_fixed": "#    Fixed artist rules:",
-    "rules.overview.artist_f1": '#      - brackets: "Character (CV: Actor)" -> "Actor"; "A (feat. B)" -> "A; B";',
-    "rules.overview.artist_f2": '#        idol groups like "A (46)" -> "A; 46"',
-    "rules.overview.artist_f3": "#      - invisible characters (zero-width, BIDI …) are removed",
-    "rules.overview.artist_f4": '#      - full width becomes western: ＆ -> &, ； -> ;, ， -> ,, 、 -> "; "',
-    "rules.overview.artist_f5": '#      - "・" -> "; " (except between single letters, e.g. A・ZU・NA)',
-    "rules.overview.artist_f6": '#      - separators "/", "&", " x "/"×" and "," become "; "',
-    "rules.overview.artist_f7": '#        "feat./ft./featuring/meets" -> "; "',
-    "rules.overview.artist_f8": '#      - empty parts/duplicates are removed ("Art; ; Subculture" -> "Art; Subculture")',
-    "rules.overview.artist_f9": '#      - "Orchestr; a; Plays" -> "Orchestra Plays"',
-    "rules.overview.protected_title": "#  [Protected] always protected (never split):",
+    "rules.defaults.body": """\
+# -- Default rules ----------------------------------------------------------
+#  These entries used to be built into the program. They are normal Custom
+#  Rules now: change them, delete them or add your own entries below.
+
+[Artist]
+# Names that a separator joined wrongly:
+Orchestr; a; Plays = Orchestra Plays
+
+[Artist Regex]
+# "A from B" / "A with B" become two artists; long "nunu..." chains collapse:
+\\s+from\\s+ = ;
+\\s+with\\s+ = ;
+nu{16,} = nunununununununu
+
+[Genre]
+# Common spellings of music styles:
+jpop = J-Pop
+j pop = J-Pop
+j-pop = J-Pop
+jrock = J-Rock
+j rock = J-Rock
+j-rock = J-Rock
+kpop = K-Pop
+k pop = K-Pop
+k-pop = K-Pop
+cpop = C-Pop
+c pop = C-Pop
+c-pop = C-Pop
+vtuber = VTuber
+vocaloid = Vocaloid
+
+[Protected]
+# Example & Co
+# Foo/Bar = Foo / Bar""",
 
     "rules.template.header": """\
-# Your own rules for Sortiton (my_rules.ini).
-# Read on every run. The built-in rules stay active - this file only adds to
-# them, and no source code is needed.
+# Your rules for Sortiton (my_rules.ini).
+# Read on every run. Everything here is editable - there are no hidden rules.
 #
 #  Format: one rule per line "old = new"
 #
@@ -498,7 +525,8 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
 #                     "/" or ",") - they are never split. Optional:
 #                     "= preferred spelling" after them.
 #
-#  The examples below are commented out (#) - adjust and extend them.
+#  The default rules below are active. Adjust them freely, delete them or add
+#  your own entries. The examples are commented out (#).
 
 [Artist]
 # Sample Band = Sample Band Official
@@ -516,7 +544,6 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
 
     "gui.window.title": "Sortiton",
     "gui.button.custom_rules": "Custom Rules …",
-    "gui.button.paste_llm": "Paste LLM answer",
     "gui.chip.tool_ok": "{tool} ✓ {version}",
     "gui.chip.tool_ok_noversion": "{tool} ✓",
     "gui.chip.tool_missing": "{tool} missing",
@@ -538,22 +565,23 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "gui.button.clear": "Clear",
     "gui.button.open_logs": "Open logs",
     "gui.button.insert_template": "Insert template",
-    "gui.button.builtin_rules": "Built-in rules",
     "gui.button.system_editor": "System editor",
     "gui.button.cancel": "Cancel",
     "gui.button.save": "Save",
-    "gui.button.apply_rules": "Apply",
     "gui.label.music_folder": "Music folder",
     "gui.label.source_folder": "Source folder",
     "gui.label.target_folder": "Target folder",
+    "gui.label.target_folder.tags": "Clean into (optional)",
+    "gui.label.target_folder.rename": "Rename into (optional)",
     "gui.label.pattern": "Name pattern",
     "gui.label.mode": "Mode",
     "gui.mode.copy": "Copy",
     "gui.mode.move": "Move",
     "gui.label.log": "Log",
     "gui.hint.tags": ("Cleans artist, album artist, title, album and genre. Own rules go "
-                     "into “Custom Rules …”, top right. Leave the target empty to work "
-                     "in place."),
+                     "into “Custom Rules …”, top right. Files are never moved or sorted. "
+                     "With a target the folder is copied there and only the copies are "
+                     "cleaned; the source keeps its tags."),
     "gui.hint.rename_placeholders": "Placeholders: %artist%  %albumartist%  %album%  %title%",
     "gui.hint.sort": ("Target: artist/album/file – without an album tag only artist/file. "
                       "A taken name gets “ (2)”, “ (3)” …"),
@@ -564,8 +592,9 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
                        "prompt asks for exactly this shape). Only rows whose "
                        "current value still matches are written."),
     "gui.hint.rename": ("Renames files from their tags. The preview shows the new "
-                        "names first - nothing is changed before “Rename”. Leave the "
-                        "target empty to rename in place."),
+                        "names first - nothing is changed before “Rename”. With a "
+                        "target the folder is copied there and only the copies are "
+                        "renamed; the source keeps its names."),
     "gui.hint.dedupe": ("Moves duplicate audio files into .duplicates. Nothing is "
                         "deleted; restore brings them back. Identical content is "
                         "the default; tag mode needs a tag reader."),
@@ -574,7 +603,7 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "gui.confirm.tags.title": "Really write the tags?",
     "gui.confirm.tags.text": ("{changes} changes in {files} files:\n"
                               "artist, album artist, title, album and genre.\n\n"
-                              "This cannot be undone."),
+                              "Files are never moved or sorted. This cannot be undone."),
     "gui.confirm.rename.title": "Really rename the files?",
     "gui.confirm.rename.text": ("{files} files will be renamed using the pattern:\n"
                                 "{pattern}\n\nCollisions get “ (2)”, “ (3)” …"),
@@ -642,12 +671,10 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "gui.rules.editor.heading": "Custom Rules",
     "gui.rules.editor.hint": 'One rule per line "old = new" - saved to {path}',
     "gui.rules.status.template": "Template inserted - not saved yet",
-    "gui.rules.status.builtin_present": "The built-in rules are already included",
-    "gui.rules.status.builtin_added": "Overview of the built-in rules appended - not saved yet",
     "gui.rules.status.saved_warnings": "Saved, {count} warnings - see the log",
     "gui.rules.status.saved": "Saved ✓  ({summary})",
     "gui.rules.status.none": "no entries",
-    "gui.rules.status.prefilled": "Prefilled from the LLM answer - not saved yet",
+    "gui.rules.status.prefilled": "Prefilled - not saved yet",
     "gui.rules.status.reloaded": "Reloaded from disk",
     "gui.rules.status.missing": "The rule file does not exist on disk",
     "gui.button.reload": "Reload",
@@ -661,17 +688,10 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
                                        "discard them?"),
     "gui.rules.confirm_replace.title": "Replace the editor content?",
     "gui.rules.confirm_replace.text": ("The editor already contains unsaved text. "
-                                       "Replace it with the LLM block?"),
+                                       "Replace it with the new content?"),
     "gui.rules.confirm_template.title": "Insert template?",
     "gui.rules.confirm_template.text": ("The text in the field will be replaced by the template - "
                                         "the file itself stays unchanged until you save."),
-    "gui.llm.title": "Paste LLM answer",
-    "gui.llm.hint": ("Paste the LLM's answer here. Its first ```ini block is used - "
-                     "without one the whole text. Nothing is saved automatically; the "
-                     "rules editor opens pre-filled so you can review it."),
-    "gui.llm.status.empty": "Nothing pasted yet",
-    "gui.llm.status.ok": "No warnings - opening the rules editor",
-    "gui.llm.status.warnings": "{count} warning(s) - see the log; opening the rules editor",
     "gui.language.de": "DE",
     "gui.language.en": "EN",
     "gui.dialog.busy.title": "Please wait",
@@ -701,7 +721,7 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "gui.button.back": "Back",
     "gui.button.close": "Close",
     "gui.button.open_backup": "Open backup",
-    "gui.button.fine_tuning": "Fine-tuning …",
+    "gui.button.open_settings": "Open settings",
     "gui.section.music_folder": "Music folder",
     "gui.section.folders": "Folders",
     "gui.section.options": "Options",
@@ -721,9 +741,16 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "gui.tool.dedupe.run": "Move duplicates",
     "gui.choice.by.content": "Identical content",
     "gui.choice.by.tags": "Same tags + duration",
-    "gui.tools.section.files": "Folder & files",
+    "gui.tools.section.files": "Files & folders",
     "gui.tools.section.report": "Report contents",
     "gui.tools.section.advanced": "Duplicates & speed",
+    "gui.tools.section.more_options": "More options",
+    "gui.tools.label.export.folder": "Music folder",
+    "gui.tools.label.export.output": "Report folder (optional)",
+    "gui.tools.label.fixes.file": "Corrections file (CSV)",
+    "gui.tools.label.fixes.root": "Music folder (optional)",
+    "gui.tools.label.dedupe.folder": "Music folder",
+    "gui.tools.label.dedupe.by": "What counts as a duplicate",
     "gui.tools.badge.readonly": "read only",
     "gui.tools.badge.writes": "writes files",
     "gui.tools.readonly_note": "Reads only – nothing is changed.",
@@ -738,7 +765,6 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "gui.pill.regex": "Pattern {count}",
     "gui.pill.genre": "Genre {count}",
     "gui.pill.protected": "Protected {count}",
-    "gui.pill.builtin": "Built-in fixes {count}",
     "gui.pill.none": "No custom rules",
     "gui.pill.warnings": "{count} warnings",
     "gui.preview.none": "No preview yet. “Create preview” shows what would change.",
@@ -771,6 +797,7 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "gui.result.skipped": "skipped",
     "gui.result.errors": "errors",
     "gui.result.tags_changed": "tags cleaned",
+    "gui.result.copied": "files copied",
     "gui.result.renamed": "files renamed",
     "gui.result.sorted": "files sorted",
     "gui.result.parts": "report files",
@@ -865,14 +892,12 @@ _DE: dict[str, str] = {
     "cli.description": "Tags bereinigen, umbenennen und eine Bibliothek sortieren. Geschrieben wird nur mit --apply.",
     "cli.tags.help": "Tags bereinigen (Künstler, Album-Künstler, Titel, Album, Genre)",
     "cli.tags.folder": "Musikordner (rekursiv)",
-    "cli.tags.target": "Optionaler Zielordner zum Einsortieren",
-    "cli.tags.move": "In Ziel verschieben statt kopieren",
+    "cli.tags.target": "Optionaler Ordner: dorthin kopieren und nur die Kopien bereinigen",
     "cli.tags.apply": "Änderungen schreiben",
     "cli.rename.help": "Dateien aus Tags umbenennen",
     "cli.rename.folder": "Musikordner (rekursiv)",
-    "cli.rename.target": "Optionaler Zielordner zum Einsortieren",
+    "cli.rename.target": "Optionaler Ordner: dorthin kopieren und nur die Kopien umbenennen",
     "cli.rename.pattern": 'Namensmuster (Standard: "%%artist%% - %%title%%")',
-    "cli.rename.move": "In Ziel verschieben statt kopieren",
     "cli.rename.apply": "Umbenennen ausführen",
     "cli.sort.help": "Nach Künstler/Album einsortieren",
     "cli.sort.source": "Quellordner (unsortiert)",
@@ -888,7 +913,6 @@ _DE: dict[str, str] = {
     "cli.all.apply": "Alles ausführen",
     "cli.rules.help": "Eigene Regeln (my_rules.ini) anzeigen/anlegen",
     "cli.rules.template": "Vorlage anlegen, falls die Datei noch fehlt",
-    "cli.rules.builtin": "Übersicht aller eingebauten Regeln ausgeben",
     "journal.error.open": ("  FEHLER: Das Journal konnte nicht angelegt werden - "
                            "es wurde nichts geändert, weil sich der Lauf nicht "
                            "rückgängig machen ließe."),
@@ -902,7 +926,6 @@ _DE: dict[str, str] = {
     "cli.export.help": "Musikordner lesen und Berichte für ein LLM schreiben (nur lesend)",
     "cli.export.folder": "Musikordner (rekursiv)",
     "cli.export.output": "Ausgabeordner (Standard: neuer Ordner mit Zeitstempel im Export-Verzeichnis)",
-    "gui.export.output": "Ausgabeordner (leer = neuer Ordner mit Zeitstempel unter: {path})",
     "cli.export.chunk": "Zeichen pro tracks_partNN.tsv (Standard: 60000)",
     "cli.export.examples": "Beispiele pro Report-Abschnitt (Standard: 40)",
     "cli.export.jsonl": "zusätzlich alle_tags.jsonl mit allen Tags schreiben",
@@ -1170,21 +1193,47 @@ Du bekommst den Tag-Export meines Musikordners:
 - `tracks_part*.tsv` - eine Zeile pro Datei (tab-getrennt): {cols}
   (`path` ist relativ zum Musikordner, `sek` = Dauer in Sekunden, `cover` = j/n;
   mehrere Werte in einem Tag sind mit " | " getrennt)
+- `alle_tags.jsonl` - alle Tags jeder Datei, ein JSON-Objekt pro Zeile (nur mit `--jsonl`)
+- `fpcalc_fehler.log` - Fehler des Fingerprint-Werkzeugs (nur wenn welche auftraten)
+
+Die Listen in `01_*` und `02_*` sind nach einigen Beispielen gekürzt („... (N weitere)“).
+Die TSV-Dateien sind vollständig – nutze sie, wenn etwas erschöpfend sein muss.
 
 Meine Sortier-Software (Sortiton) arbeitet mit Regeln in einer `my_rules.ini`.
+
+## Bereits aktive Regeln
+Diese nicht wiederholen; nur ergänzen, was fehlt oder ihnen widerspricht.
+
+```ini
+{rules}
+```
 
 ## Was ich von dir möchte
 1. **Überblick:** Was ist der Zustand der Bibliothek? Was sind die größten Baustellen?
 2. **Regeln für `my_rules.ini`** - für Wiederkehrendes (Schreibweisen von Künstlern,
    Genres vereinheitlichen), exakt in diesem Format:
+   ```ini
+   [Artist]
+   Falscher Künstler = Richtiger Künstler
+
+   [Artist Regex]
+   ^Falscher Künstler$ = Richtiger Künstler
+
+   [Genre]
+   Falsches Genre = Richtiges Genre
+   Müll-Genre =
+
+   [Protected]
+   Simon & Garfunkel
    ```
-   [Artist]        ; Falsch = Richtig
-   [Artist Regex]  ; Regulärer Ausdruck = Ersatz
-   [Genre]         ; Falsch = Richtig   (leer rechts = Genre löschen)
-   [Protected]     ; Namen, die nie getrennt/geändert werden (z. B. "Simon & Garfunkel")
-   ```
+   `[Artist]` ersetzt den Text **überall** im Wert: eine Regel `Rock = Stone`
+   macht auch aus „Rockstar“ ein „Stonestar“. Nutze `[Artist Regex]` mit `^...$`,
+   wenn nur der vollständige Name passen darf.
 3. **Einzelkorrekturen** für Dateien, die eine Regel nicht abdeckt, als CSV mit Semikolon:
    `path;feld;alt;neu` (feld = artist, albumartist, album, title, track, disc, year, genre)
+   `alt` muss **exakt** der TSV-Zelle entsprechen – auch `1/3` bei `track` und der
+   Rohtext bei `year` – sonst wird die Zeile übersprungen. Speichern und dann
+   `sortiton fixes datei.csv --root ~/Musik` (Vorschau) bzw. mit `--apply` ausführen.
 4. **Ordner-/Dateinamen:** Wo passt die Ordnerstruktur nicht zu den Tags?
    Vorschläge für ein einheitliches Schema.
 5. **Duplikate, Sampler, fehlende Cover/Tags und Tracknummern** kurz priorisiert auflisten.
@@ -1216,6 +1265,8 @@ Meine Sortier-Software (Sortiton) arbeitet mit Regeln in einer `my_rules.ini`.
 Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
 """,
 
+    "export.prompt.no_rules": "# (noch keine eigenen Regeln – `my_rules.ini` ist leer oder fehlt)",
+
     "log.title": "# Sortiton - Protokoll",
     "log.start": "# Start   : {time}",
     "log.command": "# Befehl  : {command}",
@@ -1241,6 +1292,7 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "task.label.folder": "  Ordner : {value}",
     "task.label.source": "  Quelle : {value}",
     "task.label.target": "  Ziel   : {value}",
+    "task.label.copy_target": "  Kopie   : {value}",
     "task.label.pattern": "  Muster : {value}",
     "task.label.files": "  Dateien: {value}",
     "task.diff.title": "  Geplante Tag-Änderungen",
@@ -1257,6 +1309,7 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "task.writing": "  Schreibe {count} Datei(en) …",
     "task.progress.writing": "schreibe …",
     "task.progress.sorting": "sortiere …",
+    "task.progress.copying": "kopiere …",
     "task.ok": "  OK: {name}",
     "task.error.file": "  FEHLER '{name}': {error}",
     "task.error.unreadable": "  ÜBERSPRUNGEN (kein Leseprogramm konnte sie lesen): {name}",
@@ -1267,12 +1320,14 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "task.backup.incomplete": ("  Backup unvollständig; es wurde keine Datei geändert. "
                                "Teil-Backup: {path}"),
     "task.backup.aborted": "  Lauf gestoppt: Das gewünschte Backup ist nicht vollständig.",
+    "task.copy.aborted": "  Lauf gestoppt: Die Kopie ist nicht vollständig.",
     "task.backup.file_error": "  BACKUP FEHLGESCHLAGEN '{name}': {error}",
     "task.scan.done": "  {files} Dateien · {albums} Alben · {artists} Künstler",
     "task.tags.done": "  Fertig. Dateien mit Änderungen: {changed} / {total}",
     "task.rename.done": "  Umbenannt: {renamed}   Bereits korrekt/übersprungen: {skipped}",
     "task.sort.done": "  Verarbeitet: {done} / {total}   Übersprungen: {skipped}",
     "task.placed": "  Einsortiert: {count}",
+    "task.copied": "  Kopiert: {count}",
     "task.error.count": "  Fehler: {count}",
     "task.hint.apply": "  --> Zum Schreiben: --apply anhängen.",
     "task.hint.apply_run": "  --> Zum Ausführen: --apply anhängen.",
@@ -1295,14 +1350,8 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "rules.none": "keine Einträge (Datei leer oder nur Kommentare)",
     "rules.warning": "  WARNUNG    : {text}",
     "rules.status.ok": "  Status     : in Ordnung",
-    "rules.status.missing": "  Status     : noch nicht vorhanden – es gelten nur die eingebauten Regeln.",
-    "rules.hint.create": "  --> Anlegen:  python3 sortiton.py rules --template",
-    "rules.hint.gui": "  --> Oder in der GUI: Button „Custom Rules …“ oben rechts.",
-    "rules.hint.builtin": "  --> Übersicht aller eingebauten Regeln:  ... rules --builtin",
-    "rules.builtin.note1": "  Eigene Regeln (my_rules.ini) ergänzen diese Liste und laufen danach.",
-    "rules.builtin.note2": "  Anlegen:  python3 sortiton.py rules --template",
-
     "rules.warn.read": "Regeldatei konnte nicht gelesen werden ({file}): {error}",
+    "rules.warn.write": "Regeldatei konnte nicht aktualisiert werden ({file}): {error}",
     "rules.warn.invalid": "Regeldatei ist fehlerhaft ({file}): {error}",
     "rules.warn.artist_no_equals": 'Künstler-Regel „{rule}“ ohne „=“ – übersprungen (alt = neu).',
     "rules.warn.regex_no_equals": 'Regex-Regel „{rule}“ ohne „=“ – übersprungen (MUSTER = ERSATZ).',
@@ -1321,40 +1370,46 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "rules.summary.genre": "{count} Genre",
     "rules.summary.protected": "{count} geschützt",
 
-    "rules.overview.header1": "# -- Eingebaute Regeln, immer aktiv (nur Übersicht)",
-    "rules.overview.header2": "#  Stecken fest im Programm. Eigene Regeln (oben) ergänzen sie und",
-    "rules.overview.header3": "#  laufen NACH ihnen – sie haben das letzte Wort.",
-    "rules.overview.header4": "#  Damit ein eingebauter Fix bei einem Namen nicht greift: den Namen",
-    "rules.overview.header5": "#  unter [Protected] eintragen – dann bleibt er unangetastet.",
-    "rules.overview.separator_title": ('#  Mehrfachwerte werden intern mit „; “ gelesen '
-                                       '(der Export zeigt „ | “);'),
-    "rules.overview.separator1": '#  [Artist]-Regeln akzeptieren „;“ und „|“ gleich.',
-    "rules.overview.separator2": '#  [Artist Regex] behält „|“ als Regex-Alternation.',
-    "rules.overview.genre_title": "#  [Genre] Schreibweisen (Groß-/Kleinschreibung ist egal):",
-    "rules.overview.genre_fixed": "#    Feste Genre-Regeln:",
-    "rules.overview.genre_f1": "#      - „-“ trennt nicht (J-Pop bleibt J-Pop)",
-    "rules.overview.genre_f2": "#      - getrennt wird an „;“ und „,“ (auch „，“ und „、“)",
-    "rules.overview.genre_f3": "#      - leere und doppelte Teile fallen weg",
-    "rules.overview.artist_title": "#  [Künstler] eingebaute Korrekturen – gelten in dieser Reihenfolge",
-    "rules.overview.artist_sub1": "#  (Muster sind reguläre Ausdrücke; in Anführungszeichen, damit",
-    "rules.overview.artist_sub2": "#   Leerzeichen eindeutig sind – rechts steht der wörtliche Ersatz):",
-    "rules.overview.artist_sub3": "#   Regex-Regeln greifen nur auf Werte bis 512 Zeichen (ReDoS-Schutz).",
-    "rules.overview.artist_fixed": "#    Feste Künstler-Regeln:",
-    "rules.overview.artist_f1": "#      • Klammern: „Figur (CV: Sprecher)“ → „Sprecher“; „A (feat. B)“ → „A; B“;",
-    "rules.overview.artist_f2": "#        Idolgruppen wie „A (46)“ → „A; 46“",
-    "rules.overview.artist_f3": "#      • unsichtbare Zeichen (Zero-Width, BIDI …) werden entfernt",
-    "rules.overview.artist_f4": "#      - Vollbreite wird westlich: ＆ → &, ； → ;, ， → ,, 、 → „; “",
-    "rules.overview.artist_f5": "#      • „・“ → „; “ (außer zwischen Einzelbuchstaben, z. B. A・ZU・NA)",
-    "rules.overview.artist_f6": "#      - Trenner „/“, „&“, „ x “/„×“ und „,“ werden „; “",
-    "rules.overview.artist_f7": "#        „feat./ft./featuring/meets“ → „; “",
-    "rules.overview.artist_f8": "#      • leere Segmente/Duplikate werden entfernt („Art; ; Subculture“ → „Art; Subculture“)",
-    "rules.overview.artist_f9": "#      • „Orchestr; a; Plays“ → „Orchestra Plays“",
-    "rules.overview.protected_title": "#  [Protected] immer geschützt (werden nie getrennt):",
+    "rules.defaults.body": """\
+# -- Standardregeln ---------------------------------------------------------
+#  Diese Einträge steckten früher fest im Programm. Jetzt sind sie normale
+#  Custom Rules: ändern, löschen oder unten eigene Einträge ergänzen.
+
+[Artist]
+# Namen, die ein Trenner falsch zusammengefügt hat:
+Orchestr; a; Plays = Orchestra Plays
+
+[Artist Regex]
+# „A from B“ / „A with B“ werden zwei Künstler; lange „nunu…“-Ketten kürzen:
+\\s+from\\s+ = ;
+\\s+with\\s+ = ;
+nu{16,} = nunununununununu
+
+[Genre]
+# Gängige Schreibweisen von Musikstilen:
+jpop = J-Pop
+j pop = J-Pop
+j-pop = J-Pop
+jrock = J-Rock
+j rock = J-Rock
+j-rock = J-Rock
+kpop = K-Pop
+k pop = K-Pop
+k-pop = K-Pop
+cpop = C-Pop
+c pop = C-Pop
+c-pop = C-Pop
+vtuber = VTuber
+vocaloid = Vocaloid
+
+[Protected]
+# Beispiel & Co
+# Foo/Bar = Foo / Bar""",
 
     "rules.template.header": """\
-# Eigene Regeln für Sortiton (my_rules.ini).
-# Wird bei jedem Lauf gelesen. Die eingebauten Regeln bleiben aktiv – diese
-# Datei ergänzt sie nur, Quellcode ist dafür nicht nötig.
+# Deine Regeln für Sortiton (my_rules.ini).
+# Wird bei jedem Lauf gelesen. Alles hier ist änderbar – es gibt keine
+# versteckten Regeln.
 #
 #  Aufbau: eine Regel pro Zeile „alt = neu“
 #
@@ -1367,7 +1422,8 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
 #                     „/“ oder „,“) – sie werden nie getrennt. Optional:
 #                     „= Wunsch-Schreibweise“ dahinter.
 #
-#  Die Beispiele unten sind auskommentiert (#) – einfach anpassen und ergänzen.
+#  Die Standardregeln unten sind aktiv. Passe sie frei an, lösche sie oder
+#  ergänze eigene Einträge. Die Beispiele sind auskommentiert (#).
 
 [Artist]
 # Beispielband = Beispiel Band
@@ -1385,7 +1441,6 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
 
     "gui.window.title": "Sortiton",
     "gui.button.custom_rules": "Eigene Regeln …",
-    "gui.button.paste_llm": "LLM-Antwort einfügen",
     "gui.chip.tool_ok": "{tool} ✓ {version}",
     "gui.chip.tool_ok_noversion": "{tool} ✓",
     "gui.chip.tool_missing": "{tool} fehlt",
@@ -1407,30 +1462,33 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "gui.button.clear": "Leeren",
     "gui.button.open_logs": "Logs öffnen",
     "gui.button.insert_template": "Vorlage einfügen",
-    "gui.button.builtin_rules": "Eingebaute Regeln",
     "gui.button.system_editor": "System-Editor",
     "gui.button.cancel": "Abbrechen",
     "gui.button.save": "Speichern",
-    "gui.button.apply_rules": "Übernehmen",
     "gui.label.music_folder": "Musikordner",
     "gui.label.source_folder": "Quellordner",
     "gui.label.target_folder": "Zielordner",
+    "gui.label.target_folder.tags": "Bereinigt nach (optional)",
+    "gui.label.target_folder.rename": "Umbenannt nach (optional)",
     "gui.label.pattern": "Namensmuster",
     "gui.label.mode": "Modus",
     "gui.mode.copy": "Kopieren",
     "gui.mode.move": "Verschieben",
     "gui.label.log": "Protokoll",
     "gui.hint.tags": ("Bereinigt Künstler, Album-Künstler, Titel, Album und Genre. Eigene "
-                      "Regeln: „Eigene Regeln …“ oben rechts. Ziel leer lassen, um im "
-                      "Quellordner zu arbeiten."),
+                      "Regeln: „Eigene Regeln …“ oben rechts. Dateien werden nie "
+                      "verschoben oder sortiert. Mit einem Zielordner wird der Ordner "
+                      "dorthin kopiert und nur die Kopien werden bereinigt; die Quelle "
+                      "behält ihre Tags."),
     "gui.hint.rename_placeholders": "Platzhalter: %artist%  %albumartist%  %album%  %title%",
     "gui.hint.sort": ("Ziel: Künstler/Album/Datei – ohne Album-Tag nur Künstler/Datei. "
                       "Belegte Namen bekommen „ (2)“, „ (3)“ …"),
     "gui.hint.all": ("Ein Durchlauf: Tags bereinigen → Dateien umbenennen → in die Bibliothek "
                      "sortieren."),
     "gui.hint.rename": ("Benennt Dateien nach ihren Tags um. Die Vorschau zeigt zuerst "
-                        "die neuen Namen – vor „Umbenennen“ ändert sich nichts. Ziel "
-                        "leer lassen, um im Quellordner umzubenennen."),
+                        "die neuen Namen – vor „Umbenennen“ ändert sich nichts. Mit "
+                        "einem Zielordner wird der Ordner dorthin kopiert und nur die "
+                        "Kopien werden umbenannt; die Quelle behält ihre Namen."),
     "gui.hint.tools": ("Hilfswerkzeuge mit eigenem Ablauf: Berichte exportieren, "
                        "Korrekturen aus einer CSV anwenden oder Duplikate finden."),
     "gui.hint.export": ("Nur lesend: liest den Ordner und schreibt die Berichte. "
@@ -1444,7 +1502,8 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "gui.confirm.tags.title": "Tags wirklich schreiben?",
     "gui.confirm.tags.text": ("{changes} Änderungen in {files} Dateien:\n"
                               "Künstler, Album-Künstler, Titel, Album und Genre.\n\n"
-                              "Das lässt sich nicht rückgängig machen."),
+                              "Dateien werden nie verschoben oder sortiert. Das lässt "
+                              "sich nicht rückgängig machen."),
     "gui.confirm.rename.title": "Dateien wirklich umbenennen?",
     "gui.confirm.rename.text": ("{files} Dateien werden nach dem Muster umbenannt:\n"
                                 "{pattern}\n\nKollisionen bekommen „ (2)“, „ (3)“ …"),
@@ -1512,12 +1571,10 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "gui.rules.editor.heading": "Eigene Regeln",
     "gui.rules.editor.hint": 'Eine Regel pro Zeile „alt = neu“ – gespeichert wird nach {path}',
     "gui.rules.status.template": "Vorlage eingesetzt – noch nicht gespeichert",
-    "gui.rules.status.builtin_present": "Die eingebauten Regeln sind bereits enthalten",
-    "gui.rules.status.builtin_added": "Übersicht der eingebauten Regeln angehängt – noch nicht gespeichert",
     "gui.rules.status.saved_warnings": "Gespeichert, {count} Warnungen – siehe Protokoll",
     "gui.rules.status.saved": "Gespeichert ✓  ({summary})",
     "gui.rules.status.none": "keine Einträge",
-    "gui.rules.status.prefilled": "Aus der LLM-Antwort vorbelegt – noch nicht gespeichert",
+    "gui.rules.status.prefilled": "Vorbelegt – noch nicht gespeichert",
     "gui.rules.status.reloaded": "Von der Festplatte neu geladen",
     "gui.rules.status.missing": "Die Regeldatei existiert nicht auf der Festplatte",
     "gui.button.reload": "Neu laden",
@@ -1531,17 +1588,10 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
                                        "schließen und die Änderungen verwerfen?"),
     "gui.rules.confirm_replace.title": "Editorinhalt ersetzen?",
     "gui.rules.confirm_replace.text": ("Im Editor steht noch ungespeicherter Text. "
-                                       "Durch den LLM-Block ersetzen?"),
+                                       "Durch den neuen Inhalt ersetzen?"),
     "gui.rules.confirm_template.title": "Vorlage einfügen?",
     "gui.rules.confirm_template.text": ("Der Text im Feld wird durch die Vorlage ersetzt – die Datei "
                                         "selbst bleibt unverändert, bis du speicherst."),
-    "gui.llm.title": "LLM-Antwort einfügen",
-    "gui.llm.hint": ("Hier die Antwort des LLM einfügen. Es wird der erste ```ini-Block "
-                     "verwendet – ohne einen der ganze Text. Nichts wird automatisch "
-                     "gespeichert; der Regeleditor öffnet vorbelegt zur Prüfung."),
-    "gui.llm.status.empty": "Noch nichts eingefügt",
-    "gui.llm.status.ok": "Keine Warnungen – Regeleditor wird geöffnet",
-    "gui.llm.status.warnings": "{count} Warnung(en) – siehe Protokoll; Regeleditor wird geöffnet",
     "gui.language.de": "DE",
     "gui.language.en": "EN",
     "gui.dialog.busy.title": "Bitte warten",
@@ -1571,7 +1621,7 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "gui.button.back": "Zurück",
     "gui.button.close": "Schließen",
     "gui.button.open_backup": "Backup öffnen",
-    "gui.button.fine_tuning": "Feineinstellungen …",
+    "gui.button.open_settings": "Einstellungen öffnen",
     "gui.section.music_folder": "Musikordner",
     "gui.section.folders": "Ordner",
     "gui.section.options": "Optionen",
@@ -1591,9 +1641,16 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "gui.tool.dedupe.run": "Duplikate verschieben",
     "gui.choice.by.content": "Identischer Inhalt",
     "gui.choice.by.tags": "Gleiche Tags + Länge",
-    "gui.tools.section.files": "Ordner & Dateien",
+    "gui.tools.section.files": "Dateien & Ordner",
     "gui.tools.section.report": "Inhalt der Berichte",
     "gui.tools.section.advanced": "Duplikate & Tempo",
+    "gui.tools.section.more_options": "Weitere Optionen",
+    "gui.tools.label.export.folder": "Musikordner",
+    "gui.tools.label.export.output": "Berichtsordner (optional)",
+    "gui.tools.label.fixes.file": "Korrekturdatei (CSV)",
+    "gui.tools.label.fixes.root": "Musikordner (optional)",
+    "gui.tools.label.dedupe.folder": "Musikordner",
+    "gui.tools.label.dedupe.by": "Was als Duplikat gilt",
     "gui.tools.badge.readonly": "nur lesend",
     "gui.tools.badge.writes": "schreibt Dateien",
     "gui.tools.readonly_note": "Nur lesend – es ändert sich nichts.",
@@ -1608,7 +1665,6 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "gui.pill.regex": "Muster {count}",
     "gui.pill.genre": "Genre {count}",
     "gui.pill.protected": "Geschützt {count}",
-    "gui.pill.builtin": "Korrekturen {count}",
     "gui.pill.none": "Keine eigenen Regeln",
     "gui.pill.warnings": "{count} Warnungen",
     "gui.preview.none": "Noch keine Vorschau. „Vorschau erstellen“ zeigt, was sich ändert.",
@@ -1641,6 +1697,7 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "gui.result.skipped": "übersprungen",
     "gui.result.errors": "Fehler",
     "gui.result.tags_changed": "Tags bereinigt",
+    "gui.result.copied": "Dateien kopiert",
     "gui.result.renamed": "Dateien umbenannt",
     "gui.result.sorted": "Dateien sortiert",
     "gui.result.parts": "Report-Dateien",

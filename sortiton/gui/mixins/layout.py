@@ -124,28 +124,6 @@ class LayoutMixin(PageMixin):
         if rules_open:
             self._rules_editor(prefill=rules_text, restored=True)
 
-        llm_open = False
-        llm_text = ""
-        if self._llm_window is not None:
-            try:
-                llm_open = bool(self._llm_window.winfo_exists())
-                if llm_open and self._llm_text is not None:
-                    llm_text = self._llm_text.get("1.0", "end-1c")
-            except tk.TclError:
-                llm_open = False
-            try:
-                self._llm_window.destroy()
-            except tk.TclError:
-                pass
-            self._llm_window = None
-            self._llm_text = None
-            self._llm_status = None
-            self._llm_status_label = None
-        if llm_open:
-            self._llm_rules_import()
-            if self._llm_text is not None and llm_text:
-                self._llm_text.insert("1.0", llm_text)
-
         restore_window = self._restore_window
         if restore_window is not None:
             chosen = getattr(restore_window, "_chosen", None)
@@ -361,10 +339,7 @@ class LayoutMixin(PageMixin):
                  pady=(design.px(design.SPACE_L), 0))
         bar.columnconfigure(2, weight=1)
         self._tabs_bar = bar
-        tabs = Segments(bar,
-                        [("tags", i18n.t("gui.tab.tags")), ("rename", i18n.t("gui.tab.rename")),
-                         ("sort", i18n.t("gui.tab.sort")), ("all", i18n.t("gui.tab.all")),
-                         ("tools", i18n.t("gui.tab.tools"))],
+        tabs = Segments(bar, self._tab_items(),
                         self.var_page, command=self._show_page,
                         height=design.CONTROL_HEIGHT, stretch=False, surface=BACKGROUND,
                         navigation=True)
@@ -385,6 +360,20 @@ class LayoutMixin(PageMixin):
         self._actions_area.bind("<Configure>", self._fit_top_bar, add="+")
         self._apply_minsize()
         self.root.after_idle(self._fit_top_bar)
+
+    def _tab_items(self) -> list[tuple[str, str]]:
+        """All pages, "Apply all" first."""
+        return [(key, i18n.t(f"gui.tab.{key}"))
+                for key in ("all", "tags", "rename", "sort", "tools")]
+
+    def _refresh_tab_items(self) -> None:
+        """Keep the tab labels in sync with the active language."""
+        tabs = getattr(self, "_tabs", None)
+        if tabs is None:
+            return
+        items = self._tab_items()
+        if items != tabs.items():
+            tabs.set_items(items, height=design.CONTROL_HEIGHT)
 
     def _build_workspace(self) -> tk.Frame:
         """Shared workspace: configuration on the left, preview on the right."""
@@ -580,8 +569,8 @@ class LayoutMixin(PageMixin):
         self.root.after_idle(self._refresh_content_layout)
 
     def _bind_shortcuts(self) -> None:
-        """Ctrl+1 … Ctrl+5 pick a page, right where the tabs are."""
-        for index, page in enumerate(("tags", "rename", "sort", "all", "tools"), start=1):
+        """Ctrl+1 … Ctrl+5 pick a page, in the order the menu shows them."""
+        for index, page in enumerate(("all", "tags", "rename", "sort", "tools"), start=1):
             self.root.bind(f"<Control-Key-{index}>",
                            lambda _event, name=page: self._show_page(name))
 
@@ -644,6 +633,7 @@ class LayoutMixin(PageMixin):
         """
         if self.var_page.get() != value:
             self.var_page.set(value)
+        self._refresh_tab_items()
 
         page = self.pages.get(value)
         if page is not None:

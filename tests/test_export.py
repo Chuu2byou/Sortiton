@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -74,6 +75,44 @@ def test_export_public_api() -> None:
     check("ms.progress is public", hasattr(ms, "progress") and "progress" in ms.__all__)
 
 
+def test_export_prompt_contract() -> None:
+    """The prompt teaches a format that Sortiton can read back.
+
+    The example block must be a real INI block (a bare fence is accepted too),
+    it must contain at least one rule per section, and the active rules must be
+    embedded so the LLM does not repeat them.
+    """
+    from sortiton import rules
+    from sortiton.features.export import report
+
+    for lang in ("en", "de"):
+        text = report.prompt_text(lang, 41, 3, "[Artist]\nWrong = Right")
+        check(f"prompt {lang} embeds the active rules",
+              "[Artist]\nWrong = Right" in text, text[:200])
+        check(f"prompt {lang} names the jsonl file", "alle_tags.jsonl" in text)
+        check(f"prompt {lang} explains the truncation", "more" in text or "weitere" in text)
+        check(f"prompt {lang} explains the exact CSV match",
+              "exactly" in text or "exakt" in text)
+        check(f"prompt {lang} explains the substring trap",
+              "anywhere" in text or "überall" in text)
+        check(f"prompt {lang} names the fixes command", "sortiton fixes" in text)
+
+        # The example block itself must parse into real rules. The prompt has
+        # two ini blocks (active rules first, then the format example).
+        blocks = re.findall(r"```ini\r?\n(.*?)(?:```|\Z)", text, re.DOTALL)
+        example = next((b for b in blocks if "[Artist Regex]" in b), "")
+        check(f"prompt {lang} has a format example", bool(example), str(blocks))
+        parsed, warnings = rules.parse_custom_rules(example, "my_rules.ini")
+        check(f"prompt {lang} example parses without warnings", not warnings, str(warnings))
+        check(f"prompt {lang} example has an artist rule", bool(parsed.artists))
+        check(f"prompt {lang} example has a regex rule", bool(parsed.regex))
+        check(f"prompt {lang} example has a genre rule", bool(parsed.genres))
+        check(f"prompt {lang} example has a protected name", bool(parsed.protected))
+
+    empty = report.prompt_text("en", 1, 1, "")
+    check("prompt without rules says so", "no custom rules" in empty, empty[:200])
+
+
 def test_export_fixture() -> None:
     fixture = BASE / "tests" / "fixtures" / "export_library"
     script = BASE / "tools" / "make_export_fixture.py"
@@ -137,6 +176,7 @@ def test_export_golden() -> None:
     """
     import unittest.mock as mock
 
+    from sortiton import config as cfg, rules
     from sortiton.features.export import cmd_export
 
     helper = _load_export_helper()
@@ -150,6 +190,10 @@ def test_export_golden() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+
+        # Keep the active-rules block independent of tests that ran before.
+        cfg.current_paths().rules_file.write_text(rules.default_rules_text("de"),
+                                                  encoding="utf-8")
 
         out = work / "base"
         with mock.patch.object(output, "message"):
@@ -189,6 +233,7 @@ def test_export_golden_en() -> None:
     """
     import unittest.mock as mock
 
+    from sortiton import config as cfg, rules
     from sortiton.features.export import cmd_export
 
     helper = _load_export_helper()
@@ -205,6 +250,8 @@ def test_export_golden_en() -> None:
         return
 
     with tempfile.TemporaryDirectory() as tmp:
+        cfg.current_paths().rules_file.write_text(rules.default_rules_text("en"),
+                                                  encoding="utf-8")
         out = Path(tmp) / "en"
         with mock.patch.object(output, "message"):
             rc = cmd_export(_export_args(fixture, out, chunk_chars=1500, examples=5,

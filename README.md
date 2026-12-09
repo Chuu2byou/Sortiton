@@ -56,9 +56,9 @@ Without `--apply`, every command runs as a preview only. Nothing is changed.
 
 ```bash
 sortiton tags   ~/Downloads/Music              # clean tags (in-place)
-sortiton tags   ~/Downloads/Music ~/Music --move --apply  # clean tags and sort
+sortiton tags   ~/Downloads/Music ~/Clean      # copy there, clean only the copies
 sortiton rename ~/Downloads/Music --apply      # %artist% - %title% (in-place)
-sortiton rename ~/Downloads/Music ~/Music --move --apply  # rename and sort
+sortiton rename ~/Downloads/Music ~/Renamed    # copy there, rename only the copies
 sortiton sort   ~/Downloads/Music ~/Music --move --apply
 sortiton all    ~/Downloads/Music ~/Music --move --apply
 sortiton scan   ~/Music                        # count files/albums/artists
@@ -82,10 +82,19 @@ tag changes.
 
 ### Folders and targets
 
-- For tag cleaning and renaming, an empty target means changes are made in the source folder. Sorting and the all-in-one operation require a target.
-- The target cannot be the source or one of its subfolders; a parent folder is allowed. Export reports must also be outside the source. Dedupe (`.duplicates`) and CSV corrections intentionally modify the source.
-- The GUI saves the most recently used folders for core pages and tools in `settings.ini`. `SORTITON_FOLDER` and `SORTITON_TARGET` take precedence on the next launch; an invalid target is left empty and must be selected again. Without a saved or explicitly configured target, the target for sorting and the all-in-one operation is empty.
-- Relative paths are resolved from the process working directory. Before preview and execution, Sortiton checks whether the target folder exists or can be created; permissions may still change afterwards.
+- For tag cleaning and renaming, an empty target means changes are made in
+  the source folder. Sorting and the all-in-one operation require a target.
+- The target cannot be the source or one of its subfolders; a parent folder
+  is allowed. Export reports must also be outside the source. Dedupe
+  (`.duplicates`) and CSV corrections intentionally modify the source.
+- The GUI saves the most recently used folders for core pages and tools in
+  `settings.ini`. `SORTITON_FOLDER` and `SORTITON_TARGET` take precedence on
+  the next launch; an invalid target is left empty and must be selected again.
+  Without a saved or explicitly configured target, the target for sorting and
+  the all-in-one operation is empty.
+- Relative paths are resolved from the process working directory. Before
+  preview and execution, Sortiton checks whether the target folder exists or
+  can be created; permissions may still change afterwards.
 
 ## Export for an LLM
 
@@ -93,6 +102,12 @@ tag changes.
 model, by default in `~/Downloads/Sortiton`. The export does not change music
 files. Use `--fingerprint` for duplicate reports (requires `fpcalc`) or `--jsonl`
 for raw tags.
+
+`00_prompt.md` is the task text for the model. It embeds the rules that are
+already active in `my_rules.ini`, so the model only adds what is missing. The
+answer comes back as an INI block for `my_rules.ini` and as a
+`path;field;old;new` CSV, which `sortiton fixes datei.csv --root ~/Music`
+applies after a preview.
 
 ## Find duplicates (`dedupe`)
 
@@ -137,8 +152,9 @@ Foo/Bar = Foo / Bar
 
 - Create a template with `sortiton rules --template`, or use "Custom Rules …"
   in the GUI.
-- Run `sortiton rules` to check loaded rules and warnings; use `--builtin` to
-  list built-in rules.
+- Run `sortiton rules` to check loaded rules and warnings.
+- Every rule is in the file: the former built-in artist, regex and genre
+  corrections are now ordinary entries there, so you can change or delete them.
 - Use `[Protected]` to keep names containing separators together. Protected
   names take precedence over `[Artist]` rules; use `K/DA = K／DA` in
   `[Protected]` to also change the spelling.

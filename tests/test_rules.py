@@ -11,15 +11,19 @@ from _support import (
 
 
 def test_rules() -> None:
+    rules.load_custom_rules()
     check("genre keeps J-Pop", rules.clean_genre("Jpop") == "J-Pop")
     check("genre splits at comma", rules.clean_genre("Rock,Pop") == "Rock; Pop")
     check("artist splits at &", rules.clean_artist("Sample Band & Guest") == "Sample Band; Guest")
     check("artist feat", rules.clean_artist("Sample Band feat. Guest") == "Sample Band; Guest")
     check("artist idempotent",
           rules.clean_artist(rules.clean_artist("Sample Band & Guest")) == "Sample Band; Guest")
-    check("builtin overview has content", len(rules.builtin_rules_text().splitlines()) > 40)
-    check("template contains both sections",
-          "[Artist]" in rules.rules_template() and "[Protected]" in rules.rules_template())
+    check("the default rules are active",
+          "jpop = J-Pop" in rules.default_rules_text()
+          and "nu{16,} = nunununununununu" in rules.default_rules_text())
+    check("template contains all sections",
+          all(section in rules.rules_template()
+              for section in ("[Artist]", "[Artist Regex]", "[Genre]", "[Protected]")))
 
 
 def test_custom_rules() -> None:
@@ -48,15 +52,19 @@ def test_custom_rules() -> None:
         check("protected spelling", rules.clean_artist("Foo/Bar") == "Foo / Bar")
         check("empty genre deletes", rules.clean_genre("junkgenre") == "")
         snapshot = rules._custom_rules()
+        defaults, _default_warnings = rules.parse_custom_rules(rules.default_rules_text())
         check("load swaps one consistent snapshot",
-              len(snapshot.artists) == 1 and len(snapshot.regex) == 1
+              len(snapshot.artists) == len(defaults.artists) + 1
+              and len(snapshot.regex) == len(defaults.regex) + 1
               and snapshot.genres.get("junkgenre") == ""
+              and snapshot.genres.get("jpop") == "J-Pop"
               and len(snapshot.protected) == 2,
               str((len(snapshot.artists), len(snapshot.regex), snapshot.genres,
                    len(snapshot.protected))))
+        check("loading added the default rules to the file",
+              rules.DEFAULT_RULES_MARKER in path.read_text(encoding="utf-8"))
 
-    # parse_custom_rules does the same work without the file system - the GUI
-    # uses it to check a pasted LLM answer before it reaches the editor.
+    # parse_custom_rules does the same work without the file system.
     parsed, warnings = rules.parse_custom_rules("[Artist]\nDJ Example = Example DJ\n")
     check("parse_custom_rules is warning-free", not warnings, str(warnings))
     check("parse_custom_rules reads a rule", len(parsed.artists) == 1, str(parsed.artists))
@@ -64,18 +72,6 @@ def test_custom_rules() -> None:
     check("parse_custom_rules reports a missing '='", len(warnings) == 1, str(warnings))
     _parsed, warnings = rules.parse_custom_rules("this is = not an ini\n")
     check("parse_custom_rules reports broken INI", len(warnings) == 1, str(warnings))
-
-    # extract_ini_block: the first ```ini block wins, otherwise the whole text.
-    answer = ("Sure, here are the rules:\n\n"
-              "```ini\n[Artist]\nDJ Example = Example DJ\n```\n\n"
-              "Tell me if you need more.")
-    check("extract_ini_block takes the fenced block",
-          rules.extract_ini_block(answer) == "[Artist]\nDJ Example = Example DJ",
-          repr(rules.extract_ini_block(answer)))
-    check("extract_ini_block falls back to the whole text",
-          rules.extract_ini_block("[Genre]\njunkgenre = ") == "[Genre]\njunkgenre = ")
-    check("extract_ini_block tolerates an unterminated fence",
-          rules.extract_ini_block("```ini\n[Artist]\na = b") == "[Artist]\na = b")
 
     rules.load_custom_rules()
 

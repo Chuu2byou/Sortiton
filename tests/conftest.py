@@ -63,9 +63,9 @@ def _no_blocking_dialogs(monkeypatch):
     CI runners do not have ``kdialog`` or ``zenity``, so
     ``sortiton.gui.dialogs._ask_yes_no`` falls back to ``tkinter.messagebox``
     and waits for a response that never arrives. This was confirmed by the GUI
-    job's faulthandler dump (``_llm_rules_apply`` -> ``_rules_editor`` ->
-    ``askyesno``). Tests that need a prompt patch the function in their module;
-    all other attempts fail immediately here with a readable message.
+    job's faulthandler dump (``_rules_editor`` -> ``askyesno``). Tests that
+    need a prompt patch the function in their module; all other attempts fail
+    immediately here with a readable message.
     """
     try:
         from tkinter import filedialog, messagebox  # noqa: WPS433

@@ -339,6 +339,10 @@ class Segments(tk.Canvas):
                 pass
             self._trace = ""
 
+    def items(self) -> list[tuple[str, str]]:
+        """The current segments as ``(value, text)`` pairs."""
+        return list(self._items)
+
     def set_items(self, items: list[tuple[str, str]], height: int | None = None) -> None:
         """Replace the segments (used for the language switch)."""
         self._items = list(items)

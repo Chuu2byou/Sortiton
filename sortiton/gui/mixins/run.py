@@ -69,7 +69,8 @@ class RunMixin(GuiBase):
         feature = core_feature(page)
         source = getattr(self, feature.source_var).get().strip()
         target = getattr(self, feature.target_var).get().strip()
-        move = getattr(self, feature.mode_var).get() == "move"
+        move = (feature.show_mode
+                and getattr(self, feature.mode_var).get() == "move")
         if not self._core_paths_ok(page, source, target, move):
             return
         pattern = (getattr(self, feature.pattern_var).get().strip() or PATTERN_DEFAULT
@@ -86,7 +87,9 @@ class RunMixin(GuiBase):
         source_option = next(option.name for option in feature.options
                              if option.path_role == "source_folder")
         values = {source_option: source, "target": target or None,
-                  "move": move, "apply": execute}
+                  "apply": execute}
+        if feature.show_mode:
+            values["move"] = move
         if feature.pattern_var:
             values["pattern"] = pattern
         if page in ("tags", "all"):
@@ -243,7 +246,7 @@ class RunMixin(GuiBase):
         if page == "tags":
             text = i18n.t("gui.confirm.tags.text", changes=changes, files=files)
             if fields.get("target"):
-                text += f"\n\n{_pretty_path(fields.get('target', ''))} ({self._mode_text('tags')})"
+                text += f"\n\n{_pretty_path(fields.get('target', ''))}"
             return text
         if page == "rename":
             text = i18n.t("gui.confirm.rename.text", files=files,
@@ -471,6 +474,9 @@ class RunMixin(GuiBase):
                  i18n.t("gui.result.skipped")),
                 (RED, "✕", number(values.get("errors", 0)), i18n.t("gui.result.errors")),
             ]
+            if kind in ("tags", "rename") and values.get("copied"):
+                rows.insert(1, (TEXT_MUTED, "•", number(values.get("copied", 0)),
+                                i18n.t("gui.result.copied")))
         self.result_panel.set_counters(rows)
         self._rebuild_result_header(values.get("backup", ""), values.get("outdir", ""))
         self._refresh_recent()

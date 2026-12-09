@@ -46,7 +46,6 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_rules = sub.add_parser("rules", parents=[common], help=i18n.t("cli.rules.help"))
     p_rules.add_argument("--template", action="store_true", help=i18n.t("cli.rules.template"))
-    p_rules.add_argument("--builtin", action="store_true", help=i18n.t("cli.rules.builtin"))
     p_rules.set_defaults(func=cmd_rules)
 
     p_restore = sub.add_parser("restore", parents=[common], help=i18n.t("cli.restore.help"))

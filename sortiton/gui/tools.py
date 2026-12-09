@@ -30,7 +30,8 @@ _SECTION_TITLES = {
 _DEFAULT_SECTION = "options"
 _DEFAULT_SECTION_TITLE = "gui.section.options"
 
-_LLM_FEATURES = {"export"}
+# Export already offers the global settings button, so its card has no actions.
+_NO_SETTINGS_BUTTON = {"export"}
 
 FINE_TUNING_SECTIONS = ("report", "advanced")
 
@@ -167,7 +168,8 @@ def _choice_label(option: Option, value: str) -> str:
     return text if text != key else value
 
 
-def _layout(options: list[Option]) -> list[tuple[Option, int, int, int]]:
+def _layout(options: list[Option], *,
+            wide_choices: bool = False) -> list[tuple[Option, int, int, int]]:
     """Place the options on a two-column grid: (option, row, column, span)."""
     cells: list[tuple[Option, int, int, int]] = []
     row = 0
@@ -180,7 +182,9 @@ def _layout(options: list[Option]) -> list[tuple[Option, int, int, int]]:
             cells.append((option, row, 0, 2))
             row += 1
             continue
-        if option.kind in ("folder", "text"):
+        full_width = option.kind in ("folder", "text") or (
+            wide_choices and option.kind == "choice")
+        if full_width:
             if column:
                 row += 2
                 column = 0
@@ -256,18 +260,23 @@ class OptionForm:
         """Draw ``options`` as a two-column grid inside the card body."""
         body.columnconfigure(0, weight=1, uniform="form")
         body.columnconfigure(1, weight=1, uniform="form")
-        for option, grid_row, column, span in _layout(options):
+        for option, grid_row, column, span in _layout(
+                options, wide_choices=not self.concise_labels):
             if option.kind == "bool":
                 self._switch_row(body, grid_row, feature, option, span)
             else:
                 self._field_cell(body, grid_row, column, span, feature, option)
 
-    def _option_label(self, feature: Feature, option: Option) -> str:
+    def _option_label(self, feature: Feature, option: Option):
         if self.concise_labels:
             key = f"gui.settings.option.{feature.key}.{option.name}"
             label = i18n.t(key)
             if label != key:
                 return label
+        key = f"gui.tools.label.{feature.key}.{option.name}"
+        label = i18n.t(key)
+        if label != key:
+            return label
         return i18n.t(option.help_key) if option.help_key else option.name
 
     def _bind_responsive_wrap(self, parent: tk.Frame, label: tk.Label, *,
@@ -283,15 +292,13 @@ class OptionForm:
                     feature: Feature, option: Option) -> None:
         """Label above the input; long fields span both columns."""
         variable = self.app.var_tool[feature.key][option.name]
+        label = self._option_label(feature, option)
         if feature.key == "export" and option.path_role == "output_folder":
-            label = i18n.t("gui.export.output",
-                           path=config.display_path(config.EXPORT_DIR))
-        else:
-            label = self._option_label(feature, option)
+            label = f"{label}\n{config.display_path(config.EXPORT_DIR)}"
         wrap = self._wide if span == 2 else self._narrow
         pad_right = design.px(14) if span == 1 and column == 0 else 0
         field_label = i18n.Label(body, text=label, bg=CARD, fg=TEXT_MUTED,
-                               font=design.FONT_SMALL, anchor="w", justify="left",
+                               font=design.FONT_LABEL, anchor="w", justify="left",
                                wraplength=wrap)
         self._bind_responsive_wrap(body, field_label,
                                    columns=2 if span == 1 else 1)
@@ -423,7 +430,6 @@ class ToolsTab(tk.Frame):
         self._description: tk.Label | None = None
         self._description_frame: tk.Frame | None = None
         self._badge: Pill | None = None
-        self._secondary_placement: tuple[tk.Frame, bool, bool] | None = None
         self._build()
 
     def _build(self) -> None:
@@ -504,77 +510,43 @@ class ToolsTab(tk.Frame):
                        width if stacked else width - reserve, minimum=140)
 
     def _secondary_row(self, parent: tk.Frame, row: int, feature: Feature) -> None:
-        """Show the fine-tuning hint and its related buttons."""
-        frame = tk.Frame(parent, bg=CARD)
-        frame.grid(row=row, column=0, sticky="ew", padx=design.px(16),
-                   pady=(design.px(4), 0))
-        frame.columnconfigure(0, weight=1)
-        hint: tk.Label | None = None
-        if fine_tuning_sections(feature):
-            hint = i18n.Label(frame, text=i18n.t("gui.tools.fine_tuning_hint"), bg=CARD,
-                            fg=TEXT_MUTED, font=design.FONT_SMALL, anchor="w",
-                            justify="left", wraplength=design.px(360))
-            hint.grid(row=0, column=0, sticky="w")
-
-        buttons = tk.Frame(frame, bg=CARD)
-        buttons.grid(row=0, column=1, sticky="e")
-        column = 0
-        if feature.key in _LLM_FEATURES:
-            RoundButton(buttons, i18n.t("gui.button.paste_llm"),
-                        self.app._llm_rules_import, style="normal",
-                        height=34).grid(row=0, column=column, sticky="e")
-            column += 1
-        if fine_tuning_sections(feature):
-            RoundButton(buttons, i18n.t("gui.button.fine_tuning"),
-                        self.app._open_preferences, style="normal", height=34).grid(
-                            row=0, column=column, sticky="e",
-                            padx=(design.px(10) if column else 0, 0))
-        frame.bind("<Configure>",
-                   lambda event: self._place_secondary(frame, buttons, hint, event),
-                   add="+")
-
-    @staticmethod
-    def _button_row_width(buttons: tk.Frame) -> int:
-        """Measure the button row width, including when its buttons are stacked."""
-        children = buttons.winfo_children()
-        gaps = max(len(children) - 1, 0) * design.px(10)
-        return sum(child.winfo_reqwidth() for child in children) + gaps
-
-    def _place_secondary(self, frame: tk.Frame, buttons: tk.Frame,
-                         hint: tk.Label | None, event) -> None:
-        """Place buttons beside the hint, or below it in a narrow column.
-
-        If the stacked row still does not fit, stack the buttons too so none
-        extend beyond the configuration column.
-        """
-        width = max(event.width, 1)
-        buttons_width = self._button_row_width(buttons)
-        stacked = width < buttons_width + design.px(196)
-        vertical = stacked and buttons_width > width
-        state = (buttons, stacked, vertical)
-        if self._secondary_placement != state:
-            self._secondary_placement = state
-            if stacked:
-                buttons.grid_configure(row=1, column=0, columnspan=2, padx=0,
-                                       pady=(design.px(8), 0), sticky="w")
-            else:
-                buttons.grid_configure(row=0, column=1, columnspan=1,
-                                       padx=(design.px(12), 0), pady=0, sticky="e")
-            for index, child in enumerate(buttons.winfo_children()):
-                if vertical:
-                    child.grid_configure(row=index, column=0, sticky="w", padx=0,
-                                         pady=(design.px(6) if index else 0, 0))
-                else:
-                    child.grid_configure(
-                        row=0, column=index, sticky="e", pady=0,
-                        padx=(design.px(10) if index else 0, 0))
-        if hint is None:
+        """Settings and cleanup-rule actions in one compact card."""
+        actions: list[tuple[object, object]] = []
+        if fine_tuning_sections(feature) and feature.key not in _NO_SETTINGS_BUTTON:
+            actions.append((i18n.t("gui.button.open_settings"),
+                            self.app._open_preferences))
+        if not actions:
             return
-        if stacked:
-            free = width
-        else:
-            free = width - buttons_width - design.px(12)
-        fit_wraplength(hint, free, minimum=140)
+        body = self.app._card(parent, row, i18n.t("gui.tools.section.more_options"))
+        line = tk.Frame(body, bg=CARD)
+        line.grid(row=0, column=0, sticky="w")
+        buttons: list[RoundButton] = []
+        for index, (button_text, command) in enumerate(actions):
+            button = RoundButton(line, button_text, command, style="normal", height=34)
+            button.grid(row=0, column=index, sticky="w",
+                        padx=(0 if index == 0 else design.px(10), 0))
+            buttons.append(button)
+        state = {"stacked": None}
+
+        def place(event=None) -> None:
+            width = max(event.width if event is not None else line.winfo_width(), 1)
+            if width <= 1:
+                return
+            total = (sum(button.winfo_reqwidth() for button in buttons)
+                     + design.px(10) * max(len(buttons) - 1, 0))
+            stacked = total > width
+            if state["stacked"] is not stacked:
+                state["stacked"] = stacked
+                for index, button in enumerate(buttons):
+                    if stacked:
+                        button.grid_configure(row=index, column=0, sticky="w", padx=0,
+                                              pady=(0 if index == 0 else design.px(8), 0))
+                    else:
+                        button.grid_configure(
+                            row=0, column=index, sticky="w",
+                            padx=(0 if index == 0 else design.px(10), 0), pady=0)
+
+        line.bind("<Configure>", place, add="+")
 
     def _feature_form(self, feature: Feature, row: int) -> tk.Frame:
         """One card per form section; the holder is shown or hidden."""
@@ -584,7 +556,7 @@ class ToolsTab(tk.Frame):
         sections = form_sections(feature)
         for index, (section, options) in enumerate(sections):
             self._section_card(holder, index, feature, section, options)
-        if fine_tuning_sections(feature) or feature.key in _LLM_FEATURES:
+        if fine_tuning_sections(feature):
             self._secondary_row(holder, len(sections), feature)
         return holder
 

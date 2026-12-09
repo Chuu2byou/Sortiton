@@ -18,7 +18,10 @@ def test_core_parser_defaults_and_choices(key):
     assert args.command == key
     assert args.target == ("target" if key in ("sort", "all") else None)
     assert args.quiet is False
-    assert args.move is False
+    if key in ("tags", "rename"):
+        assert not hasattr(args, "move")
+    else:
+        assert args.move is False
     assert args.apply is False
     assert not hasattr(args, "feature")
     if key != "tags":
@@ -32,13 +35,20 @@ def test_core_parser_defaults_and_choices(key):
 
 def test_optional_targets_and_cli_only_options():
     parser = cli._build_parser()
-    tags = parser.parse_args(["tags", "source", "target", "--move", "--apply", "--backup",
+    tags = parser.parse_args(["tags", "source", "target", "--apply", "--backup",
                               "--track-format", "padded", "--diff", "--diff-csv", "out.csv", "-q"])
-    assert (tags.folder, tags.target, tags.move, tags.apply, tags.backup, tags.track_format,
+    assert (tags.folder, tags.target, tags.apply, tags.backup, tags.track_format,
             tags.diff, tags.diff_csv, tags.quiet) == (
-                "source", "target", True, True, True, "padded", True, "out.csv", True)
+                "source", "target", True, True, "padded", True, "out.csv", True)
+    assert not hasattr(tags, "move")
     assert parser.parse_args(["rename", "source", "target"]).target == "target"
     assert [feature.key for feature in CORE_FEATURES] == ["tags", "rename", "sort", "all"]
+
+
+def test_apply_all_does_not_have_a_page_rules_card():
+    from sortiton.core_features import core_feature
+
+    assert not core_feature("all").show_rules
 
 
 def test_core_help_retains_options(capsys):
@@ -68,7 +78,10 @@ def test_core_page_uses_declared_fields_and_actions(feature):
         setattr(app, feature.pattern_var, pattern)
     assert PageMixin._core_page(app, object(), feature.key) is page
     assert [entry[1] for entry in app._folder_card.call_args.args[3]] == [source, target]
-    app._mode_row.assert_called_once_with(options, 2 if feature.pattern_var else 0, mode)
+    if feature.show_mode:
+        app._mode_row.assert_called_once_with(options, 2 if feature.pattern_var else 0, mode)
+    else:
+        app._mode_row.assert_not_called()
     assert app._pattern_row.call_count == bool(feature.pattern_var)
     assert app._rules_card.call_count == feature.show_rules
     assert app._hint.call_count == feature.show_pattern_hint

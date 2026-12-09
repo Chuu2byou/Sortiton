@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from ... import config, external, i18n, output
+from ... import config, external, i18n, output, rules
 from ...cancel import NO_CANCEL, Cancelled
 from ...config import READ_WORKERS
 from ...files import canonical_path, free_path
@@ -208,7 +208,8 @@ def cmd_export(args: CmdArgs) -> int:
 
         report.write_report(sections, out.write)
         parts = report.write_chunks(recs, out.write, args.chunk_chars)
-        out.write("00_prompt.md", report.prompt_text(lang, len(recs), len(parts)))
+        out.write("00_prompt.md", report.prompt_text(lang, len(recs), len(parts),
+                                                     rules.active_rules_text(lang=lang)))
         if args.jsonl:
             for rec in recs:
                 cancel.check()
