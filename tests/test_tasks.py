@@ -8,6 +8,7 @@ code is produced and what the counters report.
 from __future__ import annotations
 
 import unittest.mock as mock
+from dataclasses import replace
 
 import pytest
 
@@ -33,9 +34,11 @@ def test_all_pipeline(tmp_path: Path) -> None:
         data.update(extra)
         return SimpleNamespace(**data)
 
-    with mock.patch.object(tasks, "cmd_tags", recorder("tags")), \
-            mock.patch.object(tasks, "cmd_rename", recorder("rename")), \
-            mock.patch.object(tasks, "cmd_sort", recorder("sort")):
+    from sortiton.tasks import pipeline
+
+    with mock.patch.object(pipeline, "cmd_tags", recorder("tags")), \
+            mock.patch.object(pipeline, "cmd_rename", recorder("rename")), \
+            mock.patch.object(pipeline, "cmd_sort", recorder("sort")):
         rc = tasks.cmd_all(all_args())
 
     check("all returns 0", rc == 0, str(rc))
@@ -61,8 +64,10 @@ def test_target_inside_source_stops_all_operations() -> None:
             all_args = SimpleNamespace(source=str(source), target=str(target),
                                        pattern="%title%", move=True, apply=True,
                                        backup=False)
-            with mock.patch.object(tasks, "cmd_tags") as tags, \
-                    mock.patch.object(tasks, "cmd_rename") as rename:
+            from sortiton.tasks import pipeline
+
+            with mock.patch.object(pipeline, "cmd_tags") as tags, \
+                    mock.patch.object(pipeline, "cmd_rename") as rename:
                 all_rc = tasks.cmd_all(all_args)
 
             tags_rc = tasks.cmd_tags(SimpleNamespace(
@@ -98,8 +103,12 @@ def test_all_preview_passes_cleaned_tags_and_renamed_paths_forward() -> None:
                                apply=False, backup=False)
         context = out.RunContext(
             plan_sink=lambda event: plans.append((event.kind, event.data)))
-        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]), \
-                mock.patch.object(tasks, "clean_artist",
+        from sortiton.tasks import rename, sort, tags as tag_tasks
+
+        with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]), \
+                mock.patch.object(rename, "probe_many", return_value=[dict(tags)]), \
+                mock.patch.object(sort, "probe_many", return_value=[dict(tags)]), \
+                mock.patch.object(tag_tasks, "clean_artist",
                                   side_effect=lambda value, _rules:
                                   "NewArtist" if value == "OldArtist" else value):
             rc = context.execute(lambda: tasks.cmd_all(args)).returncode
@@ -147,8 +156,12 @@ def test_all_preview_accounts_for_tag_changes_before_identical_check() -> None:
                                    pattern="%title%", move=False, apply=False, backup=False)
             context = out.RunContext(
                 plan_sink=lambda event: plans.append((event.kind, event.data)))
-            with mock.patch.object(tasks, "probe_many", side_effect=probe), \
-                    mock.patch.object(tasks, "write_tags", side_effect=write):
+            from sortiton.tasks import rename, sort, tags as tag_tasks
+
+            with mock.patch.object(tag_tasks, "probe_many", side_effect=probe), \
+                    mock.patch.object(rename, "probe_many", side_effect=probe), \
+                    mock.patch.object(sort, "probe_many", side_effect=probe), \
+                    mock.patch.object(tag_tasks, "write_tags", side_effect=write):
                 preview_rc = context.execute(lambda: tasks.cmd_all(args)).returncode
                 preview_targets = [data["target"] for kind, data in plans if kind == "sort"]
                 plans.clear()
@@ -187,8 +200,11 @@ def test_stats_count_only_written_files() -> None:
         tags = {"artist": "Old ", "album_artist": "", "album": "", "title": "T",
                 "genre": ""}
         args = SimpleNamespace(folder=str(root), apply=True, backup=False)
-        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags), dict(tags)]), \
-                mock.patch.object(tasks, "write_tags", fake_write):
+        from sortiton.tasks import tags as tag_tasks
+
+        with mock.patch.object(tag_tasks, "probe_many",
+                               return_value=[dict(tags), dict(tags)]), \
+                mock.patch.object(tag_tasks, "write_tags", fake_write):
             rc = tasks.cmd_tags(args)
 
     stats = current_stats("tags")
@@ -214,8 +230,11 @@ def test_tags_diff_and_diff_csv() -> None:
         lines: list[str] = []
         args = SimpleNamespace(folder=src, apply=False, backup=False, diff=True,
                                diff_csv=str(csv_path))
-        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags), dict(tags)]), \
-                mock.patch.object(tasks, "message",
+        from sortiton.tasks import tags as tag_tasks
+
+        with mock.patch.object(tag_tasks, "probe_many",
+                               return_value=[dict(tags), dict(tags)]), \
+                mock.patch.object(tag_tasks, "message",
                                   side_effect=lambda text="": lines.append(str(text))):
             rc = tasks.cmd_tags(args)
 
@@ -272,8 +291,10 @@ def test_tags_apply_track_format() -> None:
             written: list[dict] = []
             args = SimpleNamespace(folder=src, apply=True, backup=False,
                                    track_format=mode)
-            with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]), \
-                    mock.patch.object(tasks, "write_tags",
+            from sortiton.tasks import tags as tag_tasks
+
+            with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]), \
+                    mock.patch.object(tag_tasks, "write_tags",
                                       side_effect=lambda _path, diff: written.append(dict(diff)) or True):
                 rc = tasks.cmd_tags(args)
 
@@ -300,8 +321,10 @@ def test_tags_with_target_cleans_only_the_copy() -> None:
             path.write_bytes(b"cleaned")
             return True
 
-        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]), \
-                mock.patch.object(tasks, "write_tags", side_effect=clean_file):
+        from sortiton.tasks import tags as tag_tasks
+
+        with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]), \
+                mock.patch.object(tag_tasks, "write_tags", side_effect=clean_file):
             rc = tasks.cmd_tags(args)
         check("tags with target returns 0", rc == 0, str(rc))
         check("the source keeps the original", track.read_bytes() == b"original")
@@ -323,8 +346,11 @@ def test_tags_with_target_copies_every_file() -> None:
         dirty = Path(src) / "Sub" / "dirty.mp3"
         dirty.write_bytes(b"dirty")
         args = SimpleNamespace(folder=src, target=dst, apply=True, backup=False)
-        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags), dict(tags)]), \
-                mock.patch.object(tasks, "write_tags", lambda _path, _diff: True):
+        from sortiton.tasks import tags as tag_tasks
+
+        with mock.patch.object(tag_tasks, "probe_many",
+                               return_value=[dict(tags), dict(tags)]), \
+                mock.patch.object(tag_tasks, "write_tags", lambda _path, _diff: True):
             rc = tasks.cmd_tags(args)
         check("tags with target returns 0", rc == 0, str(rc))
         check("the clean file is copied too", (Path(dst) / "clean.mp3").exists())
@@ -344,8 +370,10 @@ def test_tags_target_never_overwrites_an_existing_copy() -> None:
         existing = Path(dst) / "track.mp3"
         existing.write_bytes(b"older-copy")
         args = SimpleNamespace(folder=src, target=dst, apply=True, backup=False)
-        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]), \
-                mock.patch.object(tasks, "write_tags", lambda _path, _diff: True):
+        from sortiton.tasks import tags as tag_tasks
+
+        with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]), \
+                mock.patch.object(tag_tasks, "write_tags", lambda _path, _diff: True):
             rc = tasks.cmd_tags(args)
         check("tags with an existing copy returns 0", rc == 0, str(rc))
         check("the old copy is preserved", existing.read_bytes() == b"older-copy")
@@ -364,7 +392,9 @@ def test_rename_with_target_renames_only_the_copy() -> None:
         track.write_bytes(b"audio-data")
         args = SimpleNamespace(folder=src, target=dst, pattern="%artist% - %title%",
                                apply=True)
-        with mock.patch.object(tasks, "probe_many", return_value=[dict(tags)]):
+        from sortiton.tasks import rename
+
+        with mock.patch.object(rename, "probe_many", return_value=[dict(tags)]):
             rc = tasks.cmd_rename(args)
         check("rename with target returns 0", rc == 0, str(rc))
         check("the copy is renamed", (Path(dst) / "Artist - Song.mp3").exists())
@@ -388,7 +418,9 @@ def test_rename_with_target_copies_every_file() -> None:
         other.write_bytes(b"other")
         args = SimpleNamespace(folder=src, target=dst, pattern="%artist% - %title%",
                                apply=True)
-        with mock.patch.object(tasks, "probe_many",
+        from sortiton.tasks import rename
+
+        with mock.patch.object(rename, "probe_many",
                                return_value=[dict(tags), dict(tags)]):
             rc = tasks.cmd_rename(args)
         check("rename with target returns 0", rc == 0, str(rc))
@@ -416,8 +448,10 @@ def test_rename_does_not_replace_a_racing_destination() -> None:
             fileops.move_no_clobber(origin, destination)
 
         args = SimpleNamespace(folder=str(root), pattern="%title%", apply=True)
-        with mock.patch.object(tasks, "probe_many", return_value=[tags]), \
-                mock.patch.object(tasks, "move_no_clobber", side_effect=race_move):
+        from sortiton.tasks import common, rename
+
+        with mock.patch.object(rename, "probe_many", return_value=[tags]), \
+                mock.patch.object(common, "move_no_clobber", side_effect=race_move):
             rc = tasks.cmd_rename(args)
 
         check("the colliding rename reports failure", rc == 1, str(rc))
@@ -455,9 +489,11 @@ def test_sort_worker_stops_before_the_next_file_after_cancel() -> None:
         args = SimpleNamespace(source=source_dir, target=target_dir,
                                pattern="%title%", move=True, apply=True,
                                cancel=cancel)
-        with mock.patch.object(tasks, "COPY_WORKERS", 1), \
-                mock.patch.object(tasks, "probe_many", return_value=tag_rows), \
-                mock.patch.object(tasks, "move_no_clobber",
+        from sortiton.tasks import common, sort
+
+        with mock.patch.object(sort, "COPY_WORKERS", 1), \
+                mock.patch.object(sort, "probe_many", return_value=tag_rows), \
+                mock.patch.object(common, "move_no_clobber",
                                   side_effect=cancel_after_move):
             rc = tasks.cmd_sort(args)
 
@@ -490,12 +526,15 @@ def test_tags_workers_stop_even_when_completion_observer_is_delayed() -> None:
             return iter(list(as_completed(futures)))
 
         args = SimpleNamespace(folder=folder, apply=True, backup=False, cancel=cancel)
-        with mock.patch.object(tasks, "WRITE_WORKERS", 1), \
-                mock.patch.object(tasks, "probe_many",
+        from sortiton import journal
+        from sortiton.tasks import tags as tag_tasks
+
+        with mock.patch.object(tag_tasks, "WRITE_WORKERS", 1), \
+                mock.patch.object(tag_tasks, "probe_many",
                                   return_value=[dict(tags) for _path in sources]), \
-                mock.patch.object(tasks, "write_tags", side_effect=write_and_cancel), \
-                mock.patch.object(tasks, "as_completed", side_effect=delayed_observer), \
-                mock.patch.object(tasks.journal, "record_failure") as failure:
+                mock.patch.object(tag_tasks, "write_tags", side_effect=write_and_cancel), \
+                mock.patch.object(tag_tasks, "as_completed", side_effect=delayed_observer), \
+                mock.patch.object(journal, "record_failure") as failure:
             rc = tasks.cmd_tags(args)
 
         check("tag cancellation returns 130", rc == 130, str(rc))
@@ -519,9 +558,12 @@ def test_placement_cancellation_stops_queued_moves() -> None:
             moved.append(source)
             cancel.cancel()
 
-        with mock.patch.object(tasks, "COPY_WORKERS", 1), \
-                mock.patch.object(tasks, "_no_clobber_move", cancel_after_first), \
-                mock.patch.object(tasks.journal, "record_move"):
+        from sortiton import journal
+        from sortiton.tasks import sort
+
+        with mock.patch.object(sort, "COPY_WORKERS", 1), \
+                mock.patch.object(sort, "_no_clobber_move", cancel_after_first), \
+                mock.patch.object(journal, "record_move"):
             try:
                 tasks._place_files(list(zip(sources, destinations)), root / "target",
                                    move=True, apply=True, cancel=cancel)
@@ -592,7 +634,8 @@ def test_backup_retention_does_not_let_incomplete_evict_complete() -> None:
         backups = Path(tmp) / "backups"
         backups.mkdir()
 
-        with mock.patch.object(config, "BACKUP_DIR", backups):
+        paths = replace(config.current_paths(), backup_dir=backups)
+        with config.use_paths(paths):
             complete = tasks._backup_files(root, [source])
             check("a complete backup was created", complete is not None)
             assert complete is not None

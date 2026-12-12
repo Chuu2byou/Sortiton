@@ -1,0 +1,200 @@
+"""The ``sort`` operation: copy or move files into artist/album folders."""
+
+from __future__ import annotations
+
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from .. import i18n, journal
+from ..cancel import NO_CANCEL, Cancelled
+from ..config import COPY_WORKERS, FALLBACK_ARTIST
+from ..files import build_name, free_target, iter_audio, safe_name, same_content
+from ..output import (banner, message, progress, report_plan, report_stats,
+                      require_run_context, submit_with_context)
+from ..tags import probe_many
+from .common import (CmdArgs, _check_task_paths, _finish, _no_clobber_copy,
+                     _no_clobber_move, _target_name)
+
+
+def _place_files(plan: list[tuple[Path, Path]], target: Path, move: bool,
+                 apply: bool, cancel) -> tuple[int, int]:
+    """Copy/move planned files into the library; returns (placed, errors)."""
+    if not plan:
+        return 0, 0
+    if not apply:
+        for source, destination in plan:
+            message(f"  {source.name}  ->  {_target_name(target, destination)}")
+        return 0, 0
+
+    placed = 0
+    errors = 0
+    lock = threading.Lock()
+
+    def place(source: Path, destination: Path) -> None:
+        nonlocal placed, errors
+        cancel.check()
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            cancel.check()
+            if move:
+                _no_clobber_move(source, destination)
+            else:
+                _no_clobber_copy(source, destination)
+            journal.record_move("sort" if move else "copy", source, destination,
+                                mode="move" if move else "copy")
+            with lock:
+                placed += 1
+                message(f"  {source.name}  ->  {_target_name(target, destination)}")
+        except Cancelled:
+            raise
+        except Exception as error:
+            journal.record_failure("sort", error, source=str(source),
+                                   target=str(destination))
+            with lock:
+                errors += 1
+                message(i18n.t("task.error.file", name=source.name, error=error))
+
+    pool = ThreadPoolExecutor(max_workers=COPY_WORKERS)
+    futures = [submit_with_context(pool, place, source, destination)
+               for source, destination in plan]
+    try:
+        for done, future in enumerate(as_completed(futures), start=1):
+            cancel.check()
+            future.result()
+            progress(done, len(plan), i18n.t("task.progress.sorting"))
+    except Cancelled:
+        for future in futures:
+            future.cancel()
+        raise
+    finally:
+        pool.shutdown(wait=True)
+    return placed, errors
+
+
+def cmd_sort(args: CmdArgs) -> int:
+    """Sort the files below ``args.source`` into ``args.target``."""
+    require_run_context()
+    cancel = getattr(args, "cancel", NO_CANCEL)
+    if not _check_task_paths("sort", args.source, args.target):
+        return 2
+    source = Path(args.source).expanduser()
+    target = Path(args.target).expanduser()
+
+    action = i18n.t("task.action.move") if args.move else i18n.t("task.action.copy")
+    banner(i18n.t("task.title.sort", action=action), not args.apply)
+    message(i18n.t("task.label.source", value=source))
+    message(i18n.t("task.label.target", value=target))
+    message(i18n.t("task.label.pattern", value=args.pattern))
+    message()
+
+    files = list(iter_audio(source))
+    total = len(files)
+    message()
+    try:
+        unreadable: list[Path] = []
+        tags_list = probe_many(files, report=lambda i, name: progress(i, total, name),
+                               cancel=cancel, unreadable=unreadable)
+    except Cancelled:
+        message(i18n.t("task.cancelled"))
+        return 130
+
+    used: set[str] = set()
+    plan: list[tuple[Path, Path]] = []
+    skipped = len(unreadable)
+    errors = 0
+    for path in unreadable:
+        message(i18n.t("task.error.unreadable", name=path.name))
+    bad = set(unreadable)
+    pipeline_state = getattr(args, "pipeline_state", None)
+
+    try:
+        for path, tags in zip(files, tags_list):
+            cancel.check()
+            if path in bad:
+                continue
+            tags_changed = False
+            if pipeline_state is not None:
+                planned_tags = pipeline_state["tags"].get(path, tags)
+                tags_changed = planned_tags != tags
+                tags = planned_tags
+            planned_source = (pipeline_state["paths"].get(path, path)
+                              if pipeline_state is not None else path)
+            artist = tags["album_artist"] or tags["artist"] or FALLBACK_ARTIST
+            album = tags["album"]
+            base = build_name(tags, path.stem, args.pattern)
+
+            relative = Path(safe_name(artist))
+            if album:
+                relative = relative / safe_name(album)
+            target_path = target / relative / f"{base}{path.suffix}"
+
+            if target_path.exists():
+                if (target_path.resolve() == planned_source.resolve()
+                        or (not tags_changed and same_content(path, target_path))):
+                    skipped += 1
+                    continue
+
+            target_path = free_target(target_path, used)
+            plan.append((path, target_path))
+            report_plan("sort", source=planned_source, target=target_path)
+            if not args.apply:
+                message(f"  {planned_source.name}  ->  {target_path.relative_to(target)}")
+    except Cancelled:
+        message(i18n.t("task.cancelled"))
+        return 130
+
+    processed = len(plan)
+    placed = 0
+
+    if args.apply and plan:
+        lock = threading.Lock()
+
+        def place(path: Path, target_path: Path) -> None:
+            nonlocal errors, placed
+            try:
+                cancel.check()
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                cancel.check()
+                if args.move:
+                    _no_clobber_move(path, target_path)
+                else:
+                    _no_clobber_copy(path, target_path)
+                journal.record_move("sort" if args.move else "copy", path, target_path,
+                                    mode="move" if args.move else "copy")
+                with lock:
+                    placed += 1
+                    message(f"  {path.name}  ->  {target_path.relative_to(target)}")
+            except Cancelled:
+                raise
+            except Exception as error:
+                journal.record_failure("sort", error, source=str(path),
+                                       target=str(target_path))
+                with lock:
+                    errors += 1
+                    message(i18n.t("task.error.file", name=path.name, error=error))
+
+        pool = ThreadPoolExecutor(max_workers=COPY_WORKERS)
+        futures = [submit_with_context(pool, place, p, t) for p, t in plan]
+        try:
+            for done, future in enumerate(as_completed(futures), start=1):
+                cancel.check()
+                future.result()
+                progress(done, processed, i18n.t("task.progress.sorting"))
+        except Cancelled:
+            for future in futures:
+                future.cancel()
+            message(i18n.t("task.cancelled"))
+            return 130
+        finally:
+            pool.shutdown(wait=True)
+
+    if args.apply:
+        processed = placed
+
+    _finish("task.sort.done",
+            {"done": processed, "total": total, "skipped": skipped},
+            changed=processed, errors=errors, applied=args.apply)
+    report_stats("sort", files=total, changed=processed, skipped=skipped,
+                 errors=errors, applied=bool(args.apply))
+    return 1 if errors else 0

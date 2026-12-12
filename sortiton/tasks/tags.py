@@ -1,0 +1,276 @@
+"""The ``tags`` operation: clean artist, album, title, genre and numbers."""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from .. import i18n, journal
+from ..cancel import NO_CANCEL, Cancelled
+from ..config import WRITE_WORKERS
+from ..fileops import atomic_write_text
+from ..files import iter_audio
+from ..output import (banner, colorize, message, progress, report_plan,
+                      report_stats, require_run_context, submit_with_context)
+from ..rules import clean_artist, clean_genre, clean_text_field
+from ..rules import snapshot as rules_snapshot
+from ..settings import resolve_track_format
+from ..tags import TAG_FIELDS, probe_many, write_tags
+from .common import (CmdArgs, _backup_files, _check_task_paths, _copy_tree,
+                     _finish)
+
+#: ``1``, ``01`` or ``3/12`` - only these forms are normalised.
+_NUMBER_RE = re.compile(r"^(\d+)(?:/\d+)?$")
+
+
+def _normalise_number(value: str, mode: str) -> str:
+    """Normalise a track/disc value without touching anything unexpected.
+
+    ``keep`` returns the value unchanged.  ``number`` turns ``1/11`` into
+    ``1``; ``padded`` additionally writes ``01``.  Values that are not a
+    plain number (``A1``, ``1a``, empty, ``1; 2``) stay as they are.
+    """
+    text = (value or "").strip()
+    if not text or mode not in ("number", "padded"):
+        return value
+    match = _NUMBER_RE.match(text)
+    if match is None:
+        return value
+    number = int(match.group(1))
+    return f"{number:02d}" if mode == "padded" else str(number)
+
+
+def _relative_name(root: Path, path: Path) -> str:
+    """Path for a diff line: relative to ``root`` when possible."""
+    try:
+        return str(path.relative_to(root))
+    except (ValueError, OSError):
+        return str(path)
+
+
+def _print_tag_diff(groups: dict[str, dict[tuple[str, str], list[Path]]],
+                    root: Path) -> None:
+    """Print the planned tag changes grouped by field and old/new value."""
+    message()
+    message(i18n.t("task.diff.title"))
+    if not groups:
+        message(i18n.t("task.diff.none"))
+        return
+    for field in TAG_FIELDS:
+        entries = groups.get(field)
+        if not entries:
+            continue
+        message(f"  {field}")
+        for (old, new), paths in sorted(
+                entries.items(), key=lambda item: (item[0][0].casefold(),
+                                                   item[0][1].casefold())):
+            old_text = colorize(old or "∅", "red")
+            new_text = colorize(new or "∅", "green")
+            message(f"    {old_text}  ->  {new_text}  ({len(paths)})")
+            for path in sorted(paths, key=lambda item: str(item).casefold()):
+                message(f"      {colorize(_relative_name(root, path), 'dim')}")
+
+
+def _write_diff_csv(groups: dict[str, dict[tuple[str, str], list[Path]]],
+                    target: Path) -> int:
+    """Write the planned tag changes in the ``fixes`` CSV format; return the rows."""
+    def absolute(path: Path) -> str:
+        try:
+            return str(path.resolve())
+        except OSError:
+            return str(path)
+
+    rows: list[tuple[str, str, str, str]] = []
+    for field in TAG_FIELDS:
+        for (old, new), paths in groups.get(field, {}).items():
+            for path in paths:
+                rows.append((absolute(path), field, old, new))
+    rows.sort(key=lambda row: (row[0].casefold(), TAG_FIELDS.index(row[1])))
+
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, delimiter=";", lineterminator="\n")
+    writer.writerow(("path", "field", "old", "new"))
+    writer.writerows(rows)
+    atomic_write_text(target, stream.getvalue())
+    return len(rows)
+
+
+def cmd_tags(args: CmdArgs) -> int:
+    """Clean the tags of every audio file below ``args.folder``.
+
+    Without a target the files are cleaned in place. With a target the whole
+    folder is copied there first and only the copies are cleaned, so the
+    source keeps its original tags.
+    """
+    require_run_context()
+    cancel = getattr(args, "cancel", NO_CANCEL)
+    if not _check_task_paths("tags", args.folder, getattr(args, "target", None)):
+        return 2
+    root = Path(args.folder).expanduser()
+    target = Path(args.target).expanduser() if getattr(args, "target", None) else None
+
+    banner(i18n.t("task.title.tags"), not args.apply)
+    files = list(iter_audio(root))
+    total = len(files)
+    message(i18n.t("task.label.folder", value=root))
+    if target is not None:
+        message(i18n.t("task.label.copy_target", value=target))
+    message(i18n.t("task.label.files", value=total))
+    message()
+
+    copied = 0
+    if target is not None:
+        try:
+            mapping, copy_errors = _copy_tree(files, root, target, bool(args.apply), cancel)
+        except Cancelled:
+            message(i18n.t("task.cancelled"))
+            return 130
+        if copy_errors:
+            message(i18n.t("task.copy.aborted"))
+            return 2
+        copied = len(mapping)
+        if args.apply:
+            files = [mapping[path] for path in files if path in mapping]
+            total = len(files)
+            message()
+
+    try:
+        unreadable: list[Path] = []
+        tags_list = probe_many(files, report=lambda i, name: progress(i, total, name),
+                               cancel=cancel, unreadable=unreadable)
+    except Cancelled:
+        message(i18n.t("task.cancelled"))
+        return 130
+
+    plan: list[tuple[Path, dict, dict]] = []
+    bad = set(unreadable)
+    custom = rules_snapshot()
+    track_format = (getattr(args, "track_format", None)
+                    or resolve_track_format())
+    diff_mode = bool(getattr(args, "diff", False))
+    diff_csv_path = (Path(str(getattr(args, "diff_csv", "") or "")).expanduser()
+                     if getattr(args, "diff_csv", None) else None)
+    diff_groups: dict[str, dict[tuple[str, str], list[Path]]] = {}
+    try:
+        for path, tags in zip(files, tags_list):
+            cancel.check()
+            if path in bad:
+                continue
+            new = {
+                "artist":       clean_artist(tags["artist"], custom),
+                "album_artist": clean_artist(tags["album_artist"], custom),
+                "title":        clean_text_field(tags["title"]),
+                "album":        clean_text_field(tags["album"]),
+                "genre":        clean_genre(tags["genre"], custom),
+                "track":        _normalise_number(tags.get("track", ""), track_format),
+                "disc":         _normalise_number(tags.get("disc", ""), track_format),
+            }
+            pipeline_state = getattr(args, "pipeline_state", None)
+            if pipeline_state is not None:
+                pipeline_state["tags"][path] = {**tags, **new}
+                pipeline_state["paths"].setdefault(path, path)
+            diff = {k: v for k, v in new.items() if v != tags.get(k, "")}
+            if diff:
+                report_plan("tags", path=path,
+                            changes={key: (tags.get(key, ""), value)
+                                     for key, value in diff.items()},
+                            source=str(path), target="")
+            if not diff:
+                continue
+
+            if diff_mode or diff_csv_path is not None:
+                for key, value in diff.items():
+                    group = diff_groups.setdefault(key, {})
+                    group.setdefault((tags.get(key, ""), value), []).append(path)
+
+            plan.append((path, tags, diff))
+            if not diff_mode:
+                message(f"  {path.name}")
+                for key, value in diff.items():
+                    message(f"      {key:<13} '{tags.get(key, '')}'  ->  '{value}'")
+    except Cancelled:
+        message(i18n.t("task.cancelled"))
+        return 130
+
+    if diff_mode:
+        _print_tag_diff(diff_groups, root)
+    if diff_csv_path is not None:
+        try:
+            rows = _write_diff_csv(diff_groups, diff_csv_path)
+        except OSError as error:
+            message(i18n.t("task.diff.csv_error", path=diff_csv_path, error=error))
+            return 2
+        message(i18n.t("task.diff.csv", path=diff_csv_path, count=rows))
+
+    changed = len(plan)
+    errors = 0
+    for path in unreadable:
+        message(i18n.t("task.error.unreadable", name=path.name))
+    backup_folder: Path | None = None
+    done_count = 0
+    failed: set[Path] = set()
+
+    if args.apply and plan:
+        if getattr(args, "backup", False):
+            backup_folder = _backup_files(root, [path for path, _, _ in plan])
+            if backup_folder is None:
+                message(i18n.t("task.backup.aborted"))
+                return 2
+
+        message()
+        message(i18n.t("task.writing", count=changed))
+        lock = threading.Lock()
+
+        def store(path: Path, before: dict, diff: dict) -> None:
+            nonlocal done_count, errors
+            old = {key: before[key] for key in diff}
+            try:
+                cancel.check()
+                if write_tags(path, diff) is False:
+                    raise RuntimeError(f"tags could not be written: {path.name}")
+                journal.record_tags(path, old, diff)
+                with lock:
+                    done_count += 1
+                    message(i18n.t("task.ok", name=path.name))
+            except Cancelled:
+                raise
+            except Exception as error:
+                journal.record_failure("tags", error, path=str(path), before=old)
+                with lock:
+                    failed.add(path)
+                    errors += 1
+                    message(i18n.t("task.error.file", name=path.name, error=error))
+
+        pool = ThreadPoolExecutor(max_workers=WRITE_WORKERS)
+        futures = [submit_with_context(pool, store, path, before, diff)
+                   for path, before, diff in plan]
+        try:
+            for done, future in enumerate(as_completed(futures), start=1):
+                cancel.check()
+                future.result()
+                progress(done, changed, i18n.t("task.progress.writing"))
+        except Cancelled:
+            for future in futures:
+                future.cancel()
+            message(i18n.t("task.cancelled"))
+            return 130
+        finally:
+            pool.shutdown(wait=True)
+
+    if args.apply:
+        changed = done_count
+
+    if copied:
+        message(i18n.t("task.copied", count=copied))
+
+    _finish("task.tags.done", {"changed": changed, "total": total},
+            changed=changed, errors=errors, applied=args.apply,
+            hint="task.hint.apply")
+    report_stats("tags", files=total, changed=changed, copied=copied,
+                 skipped=total - changed, errors=errors, applied=bool(args.apply),
+                 backup=str(backup_folder) if backup_folder else "")
+    return 1 if errors else 0
