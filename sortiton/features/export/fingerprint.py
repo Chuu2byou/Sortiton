@@ -85,7 +85,7 @@ def _legacy_fp_cache_path(key: str) -> Path:
 def fp_cache_path(root: Path) -> Path:
     """Fingerprint cache for ``root`` under ``SORTITON_CACHE_DIR``."""
     key = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:16]
-    base = config.CACHE_DIR / "fingerprints"
+    base = config.current_paths().cache_dir / "fingerprints"
     base.mkdir(parents=True, exist_ok=True)
     target = base / f"fp_{key}.json"
     if not target.exists():

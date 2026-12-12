@@ -256,10 +256,10 @@ FEATURE = Feature(
     help_key="cli.fixes.help",
     run=cmd_fixes,
     options=(
-        Option("file", "text", positional=True, help_key="cli.fixes.file",
-               path_role="input_file"),
         Option("root", "folder", None, "cli.fixes.root",
                flags=("-r", "--root"), path_role="source_folder"),
+        Option("file", "text", positional=True, help_key="cli.fixes.file",
+               path_role="input_file"),
         Option("apply", "bool", False, "cli.fixes.apply", flags=("--apply",)),
         Option("backup", "bool", False, "cli.fixes.backup", flags=("--backup",)),
     ),

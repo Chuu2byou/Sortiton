@@ -16,7 +16,7 @@ _FAILED_DIR = "failed"
 
 
 def _backup_root() -> Path:
-    return Path(config.BACKUP_DIR)
+    return Path(config.current_paths().backup_dir)
 
 
 def _mtime(path: Path) -> tuple[int, str]:

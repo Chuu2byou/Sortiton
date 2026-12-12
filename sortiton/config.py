@@ -9,7 +9,7 @@ import sys
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -98,7 +98,6 @@ def production_paths(*, environ: Mapping[str, str] | None = None,
     )
 
 
-_PATH_NAMES = {item.name.upper(): item.name for item in fields(AppPaths)}
 _paths_context: ContextVar[AppPaths | None] = ContextVar("sortiton_paths", default=None)
 
 
@@ -121,12 +120,6 @@ def use_paths(paths: AppPaths) -> Iterator[None]:
     finally:
         _paths_context.reset(token)
 
-
-def __getattr__(name: str):
-    """Expose legacy constant names through a dynamic compatibility adapter."""
-    if name in _PATH_NAMES:
-        return getattr(current_paths(), _PATH_NAMES[name])
-    raise AttributeError(name)
 
 AUDIO_EXTENSIONS = {
     ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".wav", ".wma",

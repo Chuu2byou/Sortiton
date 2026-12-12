@@ -51,6 +51,11 @@ class Feature:
     uses_rules: bool = False
     output_outside_source: bool = False
 
+    @property
+    def target_required(self) -> bool:
+        """Whether the declared path roles make a target folder mandatory."""
+        return any(option.path_role == "target_folder" for option in self.options)
+
 
 def validate_feature_paths(feature: Feature, args: CmdArgs, *,
                            output_path: Path | str | None = None) -> PathProblem | None:

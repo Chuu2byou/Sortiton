@@ -8,7 +8,8 @@ import tkinter as tk
 
 from ... import config, settings
 from .. import translations as i18n
-from ...core_features import CORE_FEATURES, PATTERN_DEFAULT
+from ...core_features import PATTERN_DEFAULT
+from ..core_pages import CORE_PAGES
 from ...features import FEATURES
 from ...paths import check_core_paths
 from .. import design
@@ -51,7 +52,7 @@ class SettingsMixin(GuiBase):
         apply_stored(self.var_tool)
         self._watch_fine_tuning()
         self._folder_save_job = None
-        for feature in CORE_FEATURES:
+        for feature in CORE_PAGES:
             for name in (feature.source_var, feature.target_var):
                 getattr(self, name).trace_add("write", self._folders_changed)
         for feature in FEATURES:
@@ -71,7 +72,7 @@ class SettingsMixin(GuiBase):
             self.root.after_cancel(self._folder_save_job)
             self._folder_save_job = None
         values = {}
-        for feature in CORE_FEATURES:
+        for feature in CORE_PAGES:
             for kind, name in (("source", feature.source_var), ("target", feature.target_var)):
                 values[f"{feature.key}_{kind}"] = getattr(self, name).get().strip()
         for feature in FEATURES:

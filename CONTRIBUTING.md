@@ -105,8 +105,17 @@ The scripts in the main folder are entry points; the logic lives in the
 | `sortiton/rules.py` | Rule tables, `my_rules.ini`, text cleanup |
 | `sortiton/files.py` | File names, target paths, content comparison |
 | `sortiton/tags.py` | Read/write tags (mutagen or ffprobe/ffmpeg) |
-| `sortiton/tasks.py` | The tasks (`cmd_*`) |
-| `sortiton/core_features.py` | Shared descriptions of the four core operations for the CLI and GUI |
+| `sortiton/tasks/` | The tasks (`cmd_*`), one module per operation |
+| `sortiton/tasks/common.py` | Shared helpers: path checks, copying, summaries |
+| `sortiton/tasks/tags.py` | `cmd_tags` and the tag diff/CSV helpers |
+| `sortiton/tasks/rename.py` | `cmd_rename` |
+| `sortiton/tasks/sort.py` | `cmd_sort` and the library placement |
+| `sortiton/tasks/pipeline.py` | `cmd_all`: tags -> rename -> sort |
+| `sortiton/tasks/restore.py` | `cmd_restore` and the undo plan |
+| `sortiton/tasks/rules.py` | `cmd_rules` |
+| `sortiton/tasks/scan.py` | `cmd_scan` |
+| `sortiton/core_features.py` | Options and path roles of the four core operations (no Tk) |
+| `sortiton/gui/core_pages.py` | Widget names of the core pages (the GUI half) |
 | `sortiton/features/base.py` | Feature interface (`Feature`, `Option`, argparse builder) |
 | `sortiton/features/export/` | Read-only export for an LLM (`cmd_export`) |
 | `sortiton/cli.py` | Command line arguments |
@@ -145,10 +154,11 @@ The scripts in the main folder are entry points; the logic lives in the
 | --- | --- |
 | Fix your own artist/genre | **`my_rules.ini`** (no code change needed) |
 | Change the shipped default rules | `sortiton/i18n.py` (`rules.defaults.body`) |
-| Change command behaviour | `sortiton/tasks.py` |
+| Change command behaviour | `sortiton/tasks/<operation>.py` |
 | Change a visible text / add a language | `sortiton/i18n.py` |
 | Appearance (colours/fonts) | `sortiton/gui/design.py` |
 | New option for a core operation | `sortiton/core_features.py` |
+| New widget for a core page | `sortiton/gui/core_pages.py` |
 | New field or new page in the GUI | `sortiton/gui/mixins/pages.py` |
 | New control | `sortiton/gui/widgets.py` |
 
@@ -171,8 +181,14 @@ The scripts in the main folder are entry points; the logic lives in the
   `last_stats()` no longer exist; read counters from `RunReport.stats` or
   `RunContext.last_stats()`. The log file and journal remain global and do not
   support arbitrary concurrent write runs.
-- The `cmd_*` functions in `sortiton/tasks.py` take an `argparse.Namespace`
+- The `cmd_*` functions in `sortiton/tasks/` take an `argparse.Namespace`
   (CLI) or a `SimpleNamespace` (GUI) with the same field names.
+- `sortiton/core_features.py` describes the domain only. Widget names, run
+  methods and button labels live in `sortiton/gui/core_pages.py`, so the
+  domain never imports Tk.
+- `sortiton/__init__.py` resolves its public names lazily (PEP 562). Import
+  the module you need (`from sortiton import rules`) instead of relying on
+  the package to load everything.
 - Every user path can be overridden with an environment variable
   (`SORTITON_RULES`, `SORTITON_LOG_DIR`, `SORTITON_SETTINGS`, …).
   For isolated calls, `config.production_paths()` creates an immutable

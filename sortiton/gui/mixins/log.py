@@ -327,8 +327,8 @@ class LogMixin(GuiBase):
             self._xdg_open(self.last_path)
 
     def _open_logs(self) -> None:
-        if config.LOG_DIR.is_dir():
-            self._xdg_open(config.LOG_DIR)
+        if config.current_paths().log_dir.is_dir():
+            self._xdg_open(config.current_paths().log_dir)
 
     def _open_backup(self) -> None:
         if self._last_backup and self._last_backup.is_dir():

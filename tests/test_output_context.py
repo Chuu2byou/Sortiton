@@ -152,7 +152,9 @@ def test_all_uses_its_own_stage_counters(monkeypatch, tmp_path):
             return tasks.Step("task.step.tags", run)
         return [stage("tags"), stage("rename"), stage("sort")]
 
-    monkeypatch.setattr(tasks, "_pipeline_steps", steps)
+    from sortiton.tasks import pipeline
+
+    monkeypatch.setattr(pipeline, "_pipeline_steps", steps)
 
     def run(count):
         args = SimpleNamespace(source=str(tmp_path), target=str(tmp_path.parent / "target"),

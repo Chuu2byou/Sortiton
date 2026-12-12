@@ -90,10 +90,10 @@ def test_journal() -> None:
               journal.summarize([{"op": "rmfile"}]) == {"rmfile": 1})
 
         # A run must never be offered its own journal as "the last one to undo".
-        older = journal.open_for(config.LOG_DIR / "sortiton_2026-01-01_02-00-00.log")
+        older = journal.open_for(config.current_paths().log_dir / "sortiton_2026-01-01_02-00-00.log")
         journal.record_move("rename", target, work / "c.mp3")
         journal.close()
-        newer = journal.open_for(config.LOG_DIR / "sortiton_2026-01-01_03-00-00.log")
+        newer = journal.open_for(config.current_paths().log_dir / "sortiton_2026-01-01_03-00-00.log")
         check("the journal of the running run is skipped",
               journal.latest_journal() == older, str(journal.latest_journal()))
         journal.close()
@@ -376,9 +376,9 @@ def test_restore() -> None:
 
 def test_journals_in_the_same_second_are_ordered() -> None:
     """The " (2)" journal from the same second is newer than the base journal."""
-    config.LOG_DIR.mkdir(parents=True, exist_ok=True)
-    base = config.LOG_DIR / "sortiton_2026-01-01_00-00-00.jsonl"
-    later = config.LOG_DIR / "sortiton_2026-01-01_00-00-00 (2).jsonl"
+    config.current_paths().log_dir.mkdir(parents=True, exist_ok=True)
+    base = config.current_paths().log_dir / "sortiton_2026-01-01_00-00-00.jsonl"
+    later = config.current_paths().log_dir / "sortiton_2026-01-01_00-00-00 (2).jsonl"
     base.write_text("{}\n", encoding="utf-8")
     later.write_text("{}\n", encoding="utf-8")
     os.utime(base, ns=(1_000_000_000, 1_000_000_000))

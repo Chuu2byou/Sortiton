@@ -458,6 +458,7 @@ def test_export_cache_migration() -> None:
     import hashlib
     import json
     import unittest.mock as mock
+    from dataclasses import replace
 
     from sortiton import config as cfg
     from sortiton.features.export import fingerprint
@@ -491,8 +492,9 @@ def test_export_cache_migration() -> None:
             calls.append(str(path))
             return [9, 9, 9], ""
 
-        with mock.patch.object(cfg, "CACHE_DIR", new_dir), \
-                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(fake_xdg)}), \
+        paths = replace(cfg.current_paths(), cache_dir=new_dir,
+                        legacy_cache_dir=fake_xdg / "musik_export")
+        with cfg.use_paths(paths), \
                 mock.patch.object(fingerprint, "run_fpcalc", fake_fpcalc):
             fps = fingerprint.compute_fingerprints(recs, root, 3, 1, work)
 
@@ -769,6 +771,7 @@ def test_fingerprint_cache_rejects_invalid_entries() -> None:
     """
     import hashlib
     import unittest.mock as mock
+    from dataclasses import replace
 
     from sortiton import config as cfg
     from sortiton.features.export import fingerprint
@@ -801,7 +804,8 @@ def test_fingerprint_cache_rejects_invalid_entries() -> None:
             calls.append(Path(path).name)
             return [1, 2, 3], ""
 
-        with mock.patch.object(cfg, "CACHE_DIR", cache_dir), \
+        paths = replace(cfg.current_paths(), cache_dir=cache_dir)
+        with cfg.use_paths(paths), \
                 mock.patch.object(fingerprint, "run_fpcalc", fake_fpcalc), \
                 mock.patch("sortiton.output.message"), \
                 mock.patch("sortiton.output.progress"):

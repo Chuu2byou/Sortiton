@@ -7,6 +7,7 @@ import pytest
 
 from sortiton import cli
 from sortiton.core_features import CORE_FEATURES, PATTERN_DEFAULT
+from sortiton.gui.core_pages import CORE_PAGES
 from sortiton.gui.mixins.pages import PageMixin
 
 
@@ -45,10 +46,16 @@ def test_optional_targets_and_cli_only_options():
     assert [feature.key for feature in CORE_FEATURES] == ["tags", "rename", "sort", "all"]
 
 
-def test_apply_all_does_not_have_a_page_rules_card():
-    from sortiton.core_features import core_feature
+def test_core_features_do_not_carry_gui_details():
+    """The domain description stays free of widget names and Tk imports."""
+    import sortiton.core_features as core
 
-    assert not core_feature("all").show_rules
+    for feature in CORE_FEATURES:
+        assert not hasattr(feature, "source_var")
+        assert not hasattr(feature, "run_method")
+        assert not hasattr(feature, "execute_key")
+    assert "tkinter" not in (core.__doc__ or "") and not any(
+        name.startswith("tk") for name in vars(core))
 
 
 def test_core_help_retains_options(capsys):
@@ -62,14 +69,14 @@ def test_core_help_retains_options(capsys):
         assert text in help_text
 
 
-@pytest.mark.parametrize("feature", CORE_FEATURES, ids=lambda feature: feature.key)
+@pytest.mark.parametrize("feature", CORE_PAGES, ids=lambda feature: feature.key)
 def test_core_page_uses_declared_fields_and_actions(feature):
     page, options, source, target, mode, pattern = (object() for _ in range(6))
     run = Mock()
     app = SimpleNamespace(_new_page=Mock(return_value=page), _page_header=Mock(),
                           _folder_card=Mock(), _card=Mock(return_value=options),
                           _pattern_row=Mock(), _mode_row=Mock(), _hint=Mock(),
-                          _rules_card=Mock(), _preview_card=Mock(), _actions=Mock())
+                          _preview_card=Mock(), _actions=Mock())
     setattr(app, feature.source_var, source)
     setattr(app, feature.target_var, target)
     setattr(app, feature.mode_var, mode)
@@ -83,7 +90,6 @@ def test_core_page_uses_declared_fields_and_actions(feature):
     else:
         app._mode_row.assert_not_called()
     assert app._pattern_row.call_count == bool(feature.pattern_var)
-    assert app._rules_card.call_count == feature.show_rules
     assert app._hint.call_count == feature.show_pattern_hint
     actions = app._actions.call_args.kwargs
     actions["preview"]()

@@ -311,7 +311,7 @@ class LayoutMixin(PageMixin):
 
     def _load_icon(self) -> None:
         """Load the window icon (assets/icon.png, else keep the Tk default)."""
-        path = config.ASSETS_DIR / "icon.png"
+        path = config.current_paths().assets_dir / "icon.png"
         if not path.is_file():
             return
         try:

@@ -1,96 +1,90 @@
-"""Sortiton package: the logic behind the CLI and the GUI."""
+"""Sortiton package: the logic behind the CLI and the GUI.
+
+The names below are resolved on first access (PEP 562), so importing a single
+module such as :mod:`sortiton.rules` does not pull in the whole application
+core.  ``__all__`` stays the public contract.
+"""
 
 from __future__ import annotations
 
-from pathlib import Path
+import importlib
 
 __version__ = "1.0.1"
 
-BACKUP_DIR: Path
-LOG_DIR: Path
-PROJECT_DIR: Path
-RULES_FILE: Path
+#: Public name -> module that defines it.
+_EXPORTS: dict[str, str] = {
+    "AUDIO_EXTENSIONS": "config",
+    "FALLBACK_ARTIST": "config",
+    "MAX_NAME_LENGTH": "config",
+    "MUTAGEN_AVAILABLE": "config",
+    "build_name": "files",
+    "free_path": "files",
+    "free_target": "files",
+    "iter_audio": "files",
+    "safe_name": "files",
+    "same_content": "files",
+    "find_journals": "journal",
+    "latest_journal": "journal",
+    "read_journal": "journal",
+    "resolve_journal": "journal",
+    "summarize_journal": "journal",
+    "FilePlanEvent": "output",
+    "PlanEvent": "output",
+    "RunContext": "output",
+    "RunReport": "output",
+    "TagPlanEvent": "output",
+    "banner": "output",
+    "close_log_file": "output",
+    "current_run_context": "output",
+    "latest_log_file": "output",
+    "message": "output",
+    "open_log_file": "output",
+    "progress": "output",
+    "report_plan": "output",
+    "report_stats": "output",
+    "require_run_context": "output",
+    "submit_with_context": "output",
+    "use_run_context": "output",
+    "clean_artist": "rules",
+    "clean_genre": "rules",
+    "clean_text_field": "rules",
+    "load_custom_rules": "rules",
+    "rules_status": "rules",
+    "rules_summary": "rules",
+    "rules_template": "rules",
+    "probe_many": "tags",
+    "probe_tags": "tags",
+    "write_tags": "tags",
+    "CmdArgs": "tasks",
+    "cmd_all": "tasks",
+    "cmd_rename": "tasks",
+    "cmd_restore": "tasks",
+    "cmd_rules": "tasks",
+    "cmd_scan": "tasks",
+    "cmd_sort": "tasks",
+    "cmd_tags": "tasks",
+    "cmd_export": "features.export",
+    "cmd_fixes": "features.fixes",
+}
 
-from . import config
-from .config import AUDIO_EXTENSIONS, FALLBACK_ARTIST, MAX_NAME_LENGTH, MUTAGEN_AVAILABLE
-from .files import build_name, free_path, free_target, iter_audio, safe_name, same_content
-from .journal import (find_journals, latest_journal, read_journal, resolve_journal,
-                      summarize as summarize_journal)
-from .output import (FilePlanEvent, PlanEvent, RunContext, RunReport, TagPlanEvent,
-                     banner, close_log_file, current_run_context, latest_log_file,
-                     message, open_log_file, progress, report_plan, report_stats,
-                     require_run_context, submit_with_context, use_run_context)
-from .rules import (clean_artist, clean_genre, clean_text_field,
-                    load_custom_rules, rules_status, rules_summary, rules_template)
-from .tags import probe_many, probe_tags, write_tags
-from .tasks import (CmdArgs, cmd_all, cmd_rename, cmd_restore, cmd_rules, cmd_scan,
-                    cmd_sort, cmd_tags)
-from .features.export import cmd_export
-from .features.fixes import cmd_fixes
-
-def __getattr__(name: str):
-    """Resolve legacy path exports dynamically from the active configuration."""
-    if name in {"BACKUP_DIR", "LOG_DIR", "PROJECT_DIR", "RULES_FILE"}:
-        return getattr(config, name)
-    raise AttributeError(name)
+#: Names that are exported under a different name than they are defined.
+_ALIASES: dict[str, str] = {"summarize_journal": "summarize"}
 
 
-__all__ = [
-    "__version__",
-    "AUDIO_EXTENSIONS",
-    "BACKUP_DIR",
-    "CmdArgs",
-    "FALLBACK_ARTIST",
-    "FilePlanEvent",
-    "LOG_DIR",
-    "MAX_NAME_LENGTH",
-    "MUTAGEN_AVAILABLE",
-    "PROJECT_DIR",
-    "PlanEvent",
-    "RULES_FILE",
-    "RunContext",
-    "RunReport",
-    "TagPlanEvent",
-    "banner",
-    "build_name",
-    "clean_artist",
-    "clean_genre",
-    "clean_text_field",
-    "close_log_file",
-    "cmd_all",
-    "cmd_export",
-    "cmd_fixes",
-    "cmd_rename",
-    "cmd_restore",
-    "cmd_rules",
-    "cmd_scan",
-    "cmd_sort",
-    "cmd_tags",
-    "current_run_context",
-    "find_journals",
-    "free_path",
-    "free_target",
-    "iter_audio",
-    "latest_journal",
-    "latest_log_file",
-    "load_custom_rules",
-    "message",
-    "open_log_file",
-    "probe_many",
-    "probe_tags",
-    "progress",
-    "read_journal",
-    "report_plan",
-    "report_stats",
-    "require_run_context",
-    "resolve_journal",
-    "rules_status",
-    "rules_summary",
-    "rules_template",
-    "safe_name",
-    "same_content",
-    "submit_with_context",
-    "summarize_journal",
-    "use_run_context",
-    "write_tags",
-]
+def __getattr__(name: str) -> object:
+    """Import the module that defines ``name`` and cache the result."""
+    module_name = _EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = importlib.import_module(f".{module_name}", __name__)
+    value = getattr(module, _ALIASES.get(name, name))
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """Include the lazily resolved names in ``dir(sortiton)``."""
+    return sorted(set(globals()) | set(_EXPORTS))
+
+
+__all__ = ["__version__", *_EXPORTS]

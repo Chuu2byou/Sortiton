@@ -294,7 +294,7 @@ class OptionForm:
         variable = self.app.var_tool[feature.key][option.name]
         label = self._option_label(feature, option)
         if feature.key == "export" and option.path_role == "output_folder":
-            label = f"{label}\n{config.display_path(config.EXPORT_DIR)}"
+            label = f"{label}\n{config.display_path(config.current_paths().export_dir)}"
         wrap = self._wide if span == 2 else self._narrow
         pad_right = design.px(14) if span == 1 and column == 0 else 0
         field_label = i18n.Label(body, text=label, bg=CARD, fg=TEXT_MUTED,

@@ -14,7 +14,8 @@ from types import SimpleNamespace
 from ... import config, journal, output, rules, settings
 from .. import translations as i18n
 from ...cancel import CancelToken, Cancelled
-from ...core_features import CORE_FEATURES, PATTERN_DEFAULT, core_feature
+from ...core_features import PATTERN_DEFAULT
+from ..core_pages import CORE_PAGES, core_page
 from ...paths import PathProblem, check_core_paths
 from ...features import get as feature_by_key
 from ...files import target_inside_source
@@ -66,7 +67,7 @@ class RunMixin(GuiBase):
 
     def _run_core(self, page: str, execute: bool) -> None:
         """Start a core operation using its shared description."""
-        feature = core_feature(page)
+        feature = core_page(page)
         source = getattr(self, feature.source_var).get().strip()
         target = getattr(self, feature.target_var).get().strip()
         move = (feature.show_mode
@@ -179,7 +180,7 @@ class RunMixin(GuiBase):
             return
         if any(option.name == "backup" for option in feature.options):
             args.backup = self._backup_for_run
-        last = config.EXPORT_DIR if feature.key == "export" else location
+        last = config.current_paths().export_dir if feature.key == "export" else location
         description = (self._job_name(f"gui.job.{feature.key}", execute)
                        if feature.writes else
                        i18n.t("gui.job.run", name=i18n.t(f"gui.job.{feature.key}")))
@@ -191,7 +192,7 @@ class RunMixin(GuiBase):
                                                                        name=name)
 
     def _mode_text(self, page: str) -> str:
-        feature = next((item for item in CORE_FEATURES if item.key == page), None)
+        feature = next((item for item in CORE_PAGES if item.key == page), None)
         variable = getattr(self, feature.mode_var) if feature else self.var_sort_mode
         return (i18n.t("gui.mode.move") if variable.get() == "move"
                 else i18n.t("gui.mode.copy"))
@@ -272,7 +273,7 @@ class RunMixin(GuiBase):
 
     def _watch_inputs(self) -> None:
         """Invalidate a preview as soon as one of its inputs changes."""
-        for feature in CORE_FEATURES:
+        for feature in CORE_PAGES:
             names = (feature.source_var, feature.target_var, feature.mode_var,
                      feature.pattern_var)
             for name in filter(None, names):
@@ -289,15 +290,15 @@ class RunMixin(GuiBase):
     def _rules_fingerprint(self) -> str:
         """Cheap check whether my_rules.ini changed since the preview."""
         try:
-            stat = config.RULES_FILE.stat()
+            stat = config.current_paths().rules_file.stat()
             return f"{stat.st_mtime_ns}:{stat.st_size}"
         except OSError:
             return "-"
 
     def _signature(self, page: str) -> tuple:
         rules_id = (self._rules_fingerprint(), rules.rules_status()["custom_total"])
-        if page in {feature.key for feature in CORE_FEATURES}:
-            feature = core_feature(page)
+        if page in {feature.key for feature in CORE_PAGES}:
+            feature = core_page(page)
             names = (feature.source_var, feature.target_var, feature.mode_var,
                      feature.pattern_var)
             values = tuple(getattr(self, name).get() for name in names if name)
@@ -362,7 +363,7 @@ class RunMixin(GuiBase):
             self.root.after_idle(self._fit_top_bar)
 
     def _folder_var(self, page: str) -> tk.StringVar:
-        feature = next((item for item in CORE_FEATURES if item.key == page), None)
+        feature = next((item for item in CORE_PAGES if item.key == page), None)
         return getattr(self, feature.source_var) if feature else self.var_tags_folder
 
     def _refresh_folder_stats(self, page: str, manual: bool = True) -> None:
@@ -678,7 +679,7 @@ class RunMixin(GuiBase):
     def _core_paths_ok(self, page: str, source: str, target: str,
                        move: bool = False) -> bool:
         """Show the result of the same path validation used by CLI operations."""
-        required = core_feature(page).target_required or move
+        required = core_page(page).target_required or move
         result = check_core_paths(source, target, target_required=required)
         return self._show_core_path_problem(result, source, target)
 

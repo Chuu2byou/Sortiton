@@ -29,7 +29,7 @@ class RulesMixin(GuiBase):
         if summary or warnings:
             self._log_line(i18n.t("gui.log.rules", prefix=prefix,
                                   summary=summary or i18n.t("gui.log.no_rules"),
-                                  file=config.RULES_FILE.name))
+                                  file=config.current_paths().rules_file.name))
         self._refresh_rules_card(len(warnings))
 
     def _refresh_rules_card(self, warnings: int = 0) -> None:
@@ -125,7 +125,7 @@ class RulesMixin(GuiBase):
                     pady=(design.px(16), design.px(8)))
         i18n.Label(header, text=i18n.t("gui.rules.editor.heading"), font=design.FONT_SECTION,
                  bg=BACKGROUND, fg=TEXT).grid(row=0, column=0, sticky="w")
-        i18n.Label(header, text=i18n.t("gui.rules.editor.hint", path=config.RULES_FILE),
+        i18n.Label(header, text=i18n.t("gui.rules.editor.hint", path=config.current_paths().rules_file),
                  font=design.FONT_SMALL, bg=BACKGROUND, fg=TEXT_MUTED,
                  wraplength=design.px(800), justify="left").grid(
                      row=1, column=0, sticky="w", pady=(design.px(2), 0))
@@ -215,7 +215,7 @@ class RulesMixin(GuiBase):
     def _read_rules_file(self) -> str | None:
         """Current file content, or None when it is missing/unreadable."""
         try:
-            return config.RULES_FILE.read_text(encoding="utf-8-sig")
+            return config.current_paths().rules_file.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError):
             return None
 
@@ -306,7 +306,7 @@ class RulesMixin(GuiBase):
                 return
 
         try:
-            atomic_write_text(config.RULES_FILE, content)
+            atomic_write_text(config.current_paths().rules_file, content)
         except OSError as error:
             _show_error(i18n.t("gui.dialog.save_failed.title"),
                         i18n.t("gui.dialog.save_failed.text", error=error))
@@ -319,7 +319,7 @@ class RulesMixin(GuiBase):
         summary = rules.rules_summary()
         self._log_line(i18n.t("gui.log.rules", prefix=i18n.t("gui.rules.prefix_saved"),
                               summary=summary or i18n.t("gui.log.no_rules"),
-                              file=config.RULES_FILE.name))
+                              file=config.current_paths().rules_file.name))
         if warnings:
             self._set_rules_status(i18n.t("gui.rules.status.saved_warnings",
                                           count=len(warnings)), YELLOW)
@@ -332,6 +332,6 @@ class RulesMixin(GuiBase):
     def _open_system_editor(self) -> None:
         """Save and open the rules file in the system's default editor."""
         self._save_rules()
-        if config.RULES_FILE.is_file():
-            self._xdg_open(config.RULES_FILE)
+        if config.current_paths().rules_file.is_file():
+            self._xdg_open(config.current_paths().rules_file)
             self._inputs_changed()

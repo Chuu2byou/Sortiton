@@ -1,4 +1,9 @@
-"""Shared descriptions of the four core operations for the CLI and GUI."""
+"""Shared descriptions of the four core operations for the CLI and GUI.
+
+This module knows the domain only: which options an operation takes and what
+role each path plays.  The GUI keeps its widget names in
+:mod:`sortiton.gui.core_pages`, so nothing here depends on Tk.
+"""
 
 from __future__ import annotations
 
@@ -12,19 +17,11 @@ PATTERN_DEFAULT = "%artist% - %title%"
 
 @dataclass(frozen=True)
 class CoreFeature:
-    """Arguments and visible page-specific details for a core operation."""
+    """Options and path roles of one core operation."""
 
     key: str
     options: tuple[Option, ...]
-    source_var: str
-    target_var: str
-    mode_var: str
-    run_method: str
-    execute_key: str
-    pattern_var: str = ""
-    show_rules: bool = False
-    show_pattern_hint: bool = False
-    show_mode: bool = True
+    uses_rules: bool = False
 
     @property
     def target_required(self) -> bool:
@@ -66,19 +63,10 @@ def _options(page: str, source: str, optional_target: bool,
 CORE_FEATURES = (
     # The target of "tags" is a safety copy of the originals, never a sort
     # destination: cleaning tags must not move or re-sort any file.
-    CoreFeature("tags", _options("tags", "folder", True, False, True, move=False),
-                "var_tags_folder", "var_tags_target", "var_tags_mode",
-                "_run_tags", "gui.button.write_tags", show_mode=False),
-    CoreFeature("rename", _options("rename", "folder", True, True, False, move=False),
-                "var_ren_folder", "var_ren_target", "var_ren_mode",
-                "_run_rename", "gui.button.rename", pattern_var="var_ren_pattern",
-                show_pattern_hint=True, show_mode=False),
-    CoreFeature("sort", _options("sort", "source", False, True, False),
-                "var_source", "var_target", "var_sort_mode",
-                "_run_sort", "gui.button.sort", pattern_var="var_sort_pattern"),
-    CoreFeature("all", _options("all", "source", False, True, True),
-                "var_all_source", "var_all_target", "var_all_mode",
-                "_run_all", "gui.button.run_all", pattern_var="var_all_pattern"),
+    CoreFeature("tags", _options("tags", "folder", True, False, True, move=False)),
+    CoreFeature("rename", _options("rename", "folder", True, True, False, move=False)),
+    CoreFeature("sort", _options("sort", "source", False, True, False)),
+    CoreFeature("all", _options("all", "source", False, True, True)),
 )
 
 

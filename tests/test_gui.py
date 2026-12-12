@@ -42,6 +42,17 @@ def tk_root():
         pass
 
 
+def test_fixes_file_form_lists_music_folder_before_correction_file() -> None:
+    """The Fixes file card keeps the music root above the CSV file."""
+    from sortiton.features import get
+    from sortiton.gui.tools import form_sections
+
+    fixes = get("fixes")
+    assert fixes is not None
+    files = dict(form_sections(fixes)).get("files", [])
+    assert [option.name for option in files] == ["root", "file"]
+
+
 def test_gui_saves_folder_changes_on_close(tk_root, tmp_path, monkeypatch) -> None:
     """Preserve folders changed immediately before closing."""
     from dataclasses import replace
@@ -523,7 +534,7 @@ def test_gui(tk_root) -> None:
         output_field = gui._tool_widgets[(export.key, "output")]
         check("export output hint shows the configured path",
               any(isinstance(child, tk.Label)
-                  and config.display_path(config.EXPORT_DIR) in child.cget("text")
+                  and config.display_path(config.current_paths().export_dir) in child.cget("text")
                   for child in output_field.master.winfo_children()))
         check("fine-tuning is not part of the tools form",
               all((feature.key, option.name) not in gui._tool_widgets

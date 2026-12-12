@@ -1,8 +1,8 @@
 """The five pages and the form elements they consist of.
 
-A page follows the same description as the CLI (``core_features``); the
-window, its header and the workspace live in
-:mod:`sortiton.gui.mixins.layout`.
+A page follows the same description as the CLI (``core_features``) plus the
+widget names from :mod:`sortiton.gui.core_pages`; the window, its header and
+the workspace live in :mod:`sortiton.gui.mixins.layout`.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 import tkinter as tk
 
-from ...core_features import CORE_FEATURES, core_feature
+from ..core_pages import core_page, page_for_target
 from ...features import get as feature_by_key
 from .. import design
 from .. import translations as i18n
@@ -80,7 +80,7 @@ class PageMixin(GuiBase):
 
     def _core_page(self, parent: tk.Frame, key: str) -> tk.Frame:
         """Build a core page from the same description used by the CLI."""
-        feature = core_feature(key)
+        feature = core_page(key)
         page = self._new_page(parent)
         self._page_header(page, 0, i18n.t(f"gui.tab.{key}"), i18n.t(f"gui.hint.{key}"))
         self._folder_card(page, 1, key, [
@@ -272,8 +272,7 @@ class PageMixin(GuiBase):
                   add="+")
 
     def _choose_folder(self, variable: tk.StringVar) -> None:
-        feature = next((item for item in CORE_FEATURES
-                        if getattr(self, item.target_var, None) is variable), None)
+        feature = page_for_target(self, variable)
         source = (getattr(self, feature.source_var).get().strip() if feature else "")
         start = variable.get().strip()
         fallback = Path(source).expanduser().parent if source else Path.home()

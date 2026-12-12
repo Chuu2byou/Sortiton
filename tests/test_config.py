@@ -21,7 +21,7 @@ def test_data_dir_environment_wins_in_checkout() -> None:
         env["SORTITON_DATA_DIR"] = data
         result = subprocess.run(
             [sys.executable, "-c",
-             "from sortiton.config import PROJECT_DIR; print(PROJECT_DIR)"],
+             "from sortiton.config import current_paths; print(current_paths().project_dir)"],
             cwd=str(BASE), env=env, capture_output=True, text=True, check=False)
     check("the import succeeds", result.returncode == 0, result.stderr[-300:])
     check("SORTITON_DATA_DIR is honoured", result.stdout.strip() == data, result.stdout)
@@ -47,7 +47,7 @@ def test_paths_are_resolved_and_injected_per_run(tmp_path) -> None:
     with config.use_paths(first):
         assert settings.write_value("language", "de")
         assert settings.read_value("language") == "de"
-        assert config.RULES_FILE == first.rules_file
+        assert config.current_paths().rules_file == first.rules_file
         assert fp_cache_path(tmp_path).parent == first.cache_dir / "fingerprints"
         log = output.open_log_file("isoliert")
         try:
@@ -87,7 +87,7 @@ def test_paths_follow_environment_after_import(tmp_path, monkeypatch) -> None:
     assert paths.project_dir == tmp_path
     assert paths.music_source_dir == folder
     assert paths.music_target_dir == tmp_path / "Ziel"
-    assert config.PROJECT_DIR == tmp_path
+    assert config.current_paths().project_dir == tmp_path
     with pytest.raises(FrozenInstanceError):
         paths.project_dir = folder
     with pytest.raises(RuntimeError), config.use_paths(paths):
