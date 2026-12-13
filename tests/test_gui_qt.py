@@ -375,6 +375,24 @@ def test_runner_wait_stops_after_worker_finishes(qt_app, window, tmp_path) -> No
     runner.deleteLater()
 
 
+def test_scan_runner_reports_exception(qt_app, window, monkeypatch) -> None:
+    """A scan exception reaches the GUI instead of becoming a silent rc."""
+    from sortiton.gui_qt import runner
+
+    def failing_scan(_args):
+        raise RuntimeError("scan broke")
+
+    monkeypatch.setattr(runner, "cmd_scan", failing_scan)
+    scan_runner = runner.ScanRunner(window)
+    received: list[str] = []
+    scan_runner.error.connect(received.append)
+    assert scan_runner.start(str(window._app().applicationDirPath()))
+    assert scan_runner.wait(5.0)
+    qt_app.processEvents()
+    assert received
+    assert "RuntimeError: scan broke" in received[0]
+
+
 def test_settings_dialog_edits_fine_tuning(qt_app, window) -> None:
     """The settings window carries the report/duplicate/speed options."""
     from sortiton.gui_qt.window import SettingsDialog

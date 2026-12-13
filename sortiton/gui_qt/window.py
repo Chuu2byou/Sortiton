@@ -306,6 +306,7 @@ class MainWindow(QMainWindow):
         self.scanner = ScanRunner(self)
         self.scanner.stats.connect(self._absorb_scan_stats)
         self.scanner.finished.connect(self._scan_finished)
+        self.scanner.error.connect(self._absorb_scan_error)
 
         self._plans: dict[str, dict] = {}
         self._pages: dict[str, dict[str, QWidget]] = {}
@@ -1678,6 +1679,9 @@ class MainWindow(QMainWindow):
                                         files=fmt_number(values.get("files", 0)),
                                         albums=fmt_number(values.get("albums", 0)),
                                         artists=fmt_number(values.get("artists", 0))))
+
+    def _absorb_scan_error(self, text: str) -> None:
+        self._log_line(i18n.t("gui.log.error", text=text))
 
     def _scan_finished(self, scan_id: int, rc: int | None = None) -> None:
         if rc is None:

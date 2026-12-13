@@ -101,6 +101,7 @@ class ScanRunner(QObject):
 
     stats = Signal(str, object)
     finished = Signal(int, int)
+    error = Signal(str)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -131,7 +132,11 @@ class ScanRunner(QObject):
                     return cmd_scan(SimpleNamespace(folder=folder, cancel=token))
                 except Cancelled:
                     return 130
-                except Exception:  # noqa: BLE001
+                except Exception as caught:  # noqa: BLE001
+                    self.error.emit(
+                        "".join(traceback.format_exception(
+                            type(caught), caught, caught.__traceback__))
+                    )
                     return 99
 
             report = context.execute(scan)
