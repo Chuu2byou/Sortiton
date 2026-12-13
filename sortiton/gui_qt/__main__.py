@@ -1,4 +1,4 @@
-"""``python -m sortiton.gui`` - start the window."""
+"""``python -m sortiton.gui_qt`` starts the Qt interface."""
 
 from __future__ import annotations
 

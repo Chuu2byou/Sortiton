@@ -4,9 +4,9 @@
 #   tools/checks.sh
 #
 # Syntax, imports, the pytest suite, pylint, a short CLI run and the security
-# tools. The optional steps (xvfb-run for the GUI, npx for the Markdown) run
-# when their tool is installed; when one is missing the script names the
-# package that brings it instead of failing.
+# tools. The Qt interface is tested offscreen, so no display is needed. The
+# optional steps (npx for the Markdown) run when their tool is installed; when
+# one is missing the script names the package that brings it instead of failing.
 #
 # Everything happens in the project folder and a temp dir - your own settings,
 # rules, logs and backups stay untouched.
@@ -49,7 +49,11 @@ have_module() {
 # committed yet (a new module gets checked right away), --exclude-standard keeps
 # .venv out. In a clean checkout this equals `git ls-files`.
 py_files() {
-    git ls-files --cached --others --exclude-standard '*.py'
+    # --cached also lists files deleted in the working tree; skip those so a
+    # removed module does not break compileall before the deletion is committed.
+    git ls-files --cached --others --exclude-standard '*.py' | while IFS= read -r file; do
+        [ -f "$file" ] && printf '%s\n' "$file"
+    done
 }
 
 run() {
@@ -89,10 +93,10 @@ PY
 }
 
 run "syntax (compileall)" python3 -m compileall -q $(py_files)
-run "imports" python3 -c "import sortiton, sortiton.cli, sortiton.gui.app"
+run "imports" python3 -c "import sortiton, sortiton.cli, sortiton.gui_qt.launch"
 if have_module pytest; then
-    # No display: the GUI test skips itself, everything else runs.
-    run "pytest (no display)" python3 -m pytest -q
+    # The Qt interface runs offscreen, so no display is needed.
+    run "pytest (offscreen)" python3 -m pytest -q
 else
     skip "pytest" "not installed - run: pip install -r requirements-dev.txt"
 fi
@@ -105,7 +109,7 @@ run "cli: dedupe --help" python3 sortiton.py dedupe --help
 if have_module pylint; then
     # Two runs: astroid mixes sortiton.py and sortiton/ up when both are in one
     # invocation (E0611). The long version is in CONTRIBUTING.md.
-    run "pylint (package, gui, tests, tools)" python3 -m pylint sortiton sortiton_gui.py tests tools
+    run "pylint (package, gui, tests, tools)" python3 -m pylint sortiton sortiton_qt.py tests tools
     run "pylint (entry script)" python3 -m pylint sortiton.py
 else
     skip "pylint" "not installed - run: pip install -r requirements-dev.txt"
@@ -114,7 +118,7 @@ fi
 if have_module bandit; then
     # -ll = medium and above. The low findings are the subprocess calls and
     # try/except-pass blocks the program is built from, so they stay unreported.
-    run "bandit (source)" python3 -m bandit -r sortiton sortiton.py sortiton_gui.py tests tools -ll
+    run "bandit (source)" python3 -m bandit -r sortiton sortiton.py sortiton_qt.py tests tools -ll
 else
     skip "bandit" "not installed - run: pip install -r requirements-dev.txt"
 fi
@@ -130,12 +134,6 @@ if have_module detect_secrets; then
     run "detect-secrets (credentials)" secrets_scan
 else
     skip "detect-secrets" "not installed - run: pip install -r requirements-dev.txt"
-fi
-
-if have xvfb-run && have_module pytest; then
-    run "pytest gui (xvfb-run)" xvfb-run -a python3 -m pytest -q
-else
-    skip "pytest gui (xvfb-run)" "xvfb-run or pytest missing - Arch: sudo pacman -S xorg-server-xvfb"
 fi
 
 if have npx; then

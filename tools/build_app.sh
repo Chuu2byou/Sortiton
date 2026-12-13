@@ -11,7 +11,7 @@
 #   sortiton-<version>-linux-<arch>.tar.gz
 #   Sortiton-<version>-<arch>.AppImage (only with --appimage)
 #
-# tkinter and mutagen go inside, ffmpeg does not - the app calls ffprobe/ffmpeg
+# PySide6 and mutagen go inside, ffmpeg does not - the app calls ffprobe/ffmpeg
 # on the target machine. The export feature needs no extra flag: it is imported
 # statically by features/__init__.py, so PyInstaller finds it (there is no
 # plugin loader). Needs PyInstaller (requirements-dev.txt) and, for the
@@ -51,6 +51,7 @@ common=(
     --distpath "$dist"
     --specpath "$ROOT/build"
     --collect-submodules mutagen
+    --exclude-module tkinter
     --exclude-module pylint
     --exclude-module astroid
 )
@@ -71,7 +72,7 @@ python3 -m PyInstaller "${common[@]}" \
     --name Sortiton \
     --workpath "$ROOT/build/work-gui" \
     --add-data "$ROOT/assets/icon.png:assets" \
-    sortiton_gui.py
+    sortiton_qt.py
 
 step "CLI (single file)"
 python3 -m PyInstaller "${common[@]}" \

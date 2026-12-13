@@ -5,3 +5,9 @@
 # off: they depend on the pylint version and would fail on taste.
 disable=W,C,R
 enable=unused-import,unused-variable,bare-except
+
+# PySide6 ships compiled extension modules; without this pylint reports every
+# Qt class as E0611 (no-name-in-module) in sortiton/gui_qt.
+extension-pkg-allow-list=PySide6.QtCore,PySide6.QtGui,PySide6.QtWidgets
+# Qt signals are created at runtime, so pylint cannot see ``connect``.
+generated-members=connect,clicked,textChanged,currentIndexChanged,timeout,finished,log,progress,plan,stats

@@ -1,6 +1,6 @@
 """Test log history without the GUI."""
 
-from sortiton.gui.log_history import LogHistory, line_marker
+from sortiton.log_history import LogHistory, line_marker
 
 
 def test_log_history_retention_and_clear():

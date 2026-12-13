@@ -4,8 +4,8 @@ name: Release
 # single-file AppImage and the checksums, all attached to the GitHub release of
 # the tag.
 #
-#   git tag v1.0.0
-#   git push origin v1.0.0
+#   git tag v2.0.0
+#   git push origin v2.0.0
 #
 # The tag must match sortiton/__init__.py::__version__. A manual run
 # (workflow_dispatch) builds the files and keeps them as artifacts, without
@@ -30,8 +30,8 @@ jobs:
       uses: actions/setup-python@v5
       with:
         python-version: "3.12"
-    # Needed while building and for the smoke tests. tkinter and mutagen end up
-    # inside the app, ffmpeg stays a requirement of the target machine.
+    # Needed while building and for the smoke tests. PySide6 and mutagen end
+    # up inside the app, ffmpeg stays a requirement of the target machine.
     - name: Install build dependencies
       run: |
         # Same precaution as in pylint.yml: a packages.microsoft.com entry in
@@ -40,9 +40,9 @@ jobs:
         grep -rls 'packages.microsoft.com' /etc/apt/sources.list.d/ \
           | sudo xargs -r rm -f
         sudo apt-get update -o Acquire::Retries=3
-        sudo apt-get install -y ffmpeg python3-tk xvfb
+        sudo apt-get install -y ffmpeg xvfb
         python -m pip install --upgrade pip
-        pip install -r requirements-dev.txt
+        pip install -r requirements.txt -r requirements-dev.txt
     - name: Check that the tag matches the package version
       if: startsWith(github.ref, 'refs/tags/v')
       run: |
@@ -83,8 +83,8 @@ jobs:
         work="$(mktemp -d)"
         ./dist/sortiton --help > /dev/null
         ./dist/sortiton scan "$work"
-    # A Tkinter program has no "did it exit cleanly" - it runs until the window
-    # is closed, so staying alive for eight seconds means the window is up.
+    # A GUI program has no "did it exit cleanly" - it runs until the window is
+    # closed, so staying alive for eight seconds means the window is up.
     - name: Start the frozen GUI
       run: |
         xvfb-run -a -s "-screen 0 1400x1000x24" bash -c '

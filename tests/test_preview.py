@@ -1,8 +1,8 @@
-"""Contract for the Tk-free preview."""
+"""Contract for the toolkit-free preview."""
 
 import pytest
 
-from sortiton.gui import preview
+from sortiton import preview
 from sortiton.output import FilePlanEvent, TagPlanEvent
 
 

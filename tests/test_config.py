@@ -135,7 +135,7 @@ def test_track_format_setting() -> None:
 
 def test_theme_setting_and_resolution() -> None:
     """The theme choice persists and Auto resolves the detected system mode."""
-    from sortiton.gui import design
+    from sortiton import palette
 
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "settings.ini"
@@ -152,14 +152,14 @@ def test_theme_setting_and_resolution() -> None:
                   settings.resolve_theme())
 
     with mock.patch.object(settings, "resolve_theme", return_value="auto"), \
-            mock.patch.object(design, "_system_theme", return_value="dark"), \
+            mock.patch.object(palette, "system_theme", return_value="dark"), \
             mock.patch.dict(os.environ, {"SORTITON_THEME": ""}):
         check("Auto follows the detected system theme",
-              design._resolve_theme() == "dark", design._resolve_theme())
+              palette.resolve_theme() == "dark", palette.resolve_theme())
     with mock.patch.object(settings, "resolve_theme", return_value="light"), \
             mock.patch.dict(os.environ, {"SORTITON_THEME": "dark"}):
         check("environment theme override is preserved",
-              design._resolve_theme() == "dark", design._resolve_theme())
+              palette.resolve_theme() == "dark", palette.resolve_theme())
 
 
 def test_settings_keep_percent_values() -> None:

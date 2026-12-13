@@ -108,7 +108,7 @@ def test_render_keys_exist_in_both_languages() -> None:
 def test_dynamic_keys_exist_in_both_languages() -> None:
     """Keys assembled from data stay complete when a variant is added."""
     from sortiton.features.export.analysis import date_fmt
-    from sortiton.gui.preview import PLAN_FIELDS
+    from sortiton.preview import PLAN_FIELDS
 
     expected_fields = {"artist", "album_artist", "title", "album", "genre",
                        "track", "disc", "year"}
@@ -185,16 +185,15 @@ def test_used_keys_exist_in_both_languages() -> None:
 
 def test_settings_fine_tuning_uses_concise_labels() -> None:
     """Settings use concise, bilingual labels."""
-    from sortiton.gui.tools import OptionForm, fine_tuning_items
+    from sortiton import feature_form
 
     previous = i18n.get_language()
-    form = OptionForm(None, concise_labels=True)
     try:
         for language in ("en", "de"):
             i18n.set_language(language)
-            for feature, option in fine_tuning_items():
+            for feature, option in feature_form.fine_tuning_items():
                 key = f"gui.settings.option.{feature.key}.{option.name}"
-                label = form._option_label(feature, option)
+                label = feature_form.option_label(feature, option, concise=True)
                 check(f"{key} is translated in {language}",
                       key in i18n.catalog(language) and label == i18n.t(key), label)
                 check(f"{key} is shorter than the tool description",

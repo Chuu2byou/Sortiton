@@ -28,27 +28,49 @@ The release files require no installation apart from ffmpeg.
 | `sortiton-<version>-linux-x86_64.tar.gz` | Unpack and run `Sortiton/Sortiton`. The same folder contains `sortiton`, the command-line tool. |
 
 Both are available under Releases; `SHA256SUMS` lists their checksums.
-Tkinter and mutagen are bundled; ffmpeg is not. Logs, backups, `settings.ini`
+PySide6 and mutagen are bundled; ffmpeg is not. Logs, backups, `settings.ini`
 and `my_rules.ini` are stored in `~/.local/share/sortiton/`.
 The `SORTITON_DATA_DIR` variable changes this location.
 
 ### From source (Python 3.12 or newer)
 
 ```bash
-sudo apt install ffmpeg python3-tk        # Debian/Ubuntu
-sudo pacman -S ffmpeg tk                  # Arch/Manjaro
-sudo dnf install ffmpeg python3-tkinter   # Fedora
+sudo apt install ffmpeg          # Debian/Ubuntu
+sudo pacman -S ffmpeg            # Arch/Manjaro
+sudo dnf install ffmpeg          # Fedora
 
-sudo apt install python3-mutagen          # optional: faster tag writing
-sudo apt install kdialog                  # optional: native KDE dialogs
+sudo apt install python3-mutagen # optional: faster tag writing
 
 pipx install "git+https://github.com/Chuu2byou/Sortiton.git"
-pipx inject sortiton mutagen              # optional: faster tag writing
+pipx inject sortiton mutagen     # optional: faster tag writing
 ```
 
 This installs the commands `sortiton` (command line) and `sortiton-gui`
-(graphical interface). `python -m sortiton.gui` is equivalent to the latter.
-In a virtual environment, `pip install ".[mutagen]"` includes mutagen.
+(graphical interface). `sortiton-qt` and `python -m sortiton.gui_qt` start the
+same window. PySide6 is a normal package dependency, so pip installs it too;
+in a virtual environment, `pip install ".[mutagen]"` adds mutagen. From a source
+checkout, start the window with `python3 sortiton_qt.py`.
+
+### Graphical interface
+
+The window is built with Qt for Python (PySide6). It has underlined tabs with
+preview/apply on the right, a configuration column beside the preview, a result
+row with the counters and the newest log lines, and a footer with settings,
+status, progress, undo and logs. All five pages are there - clean tags, rename,
+sort, apply all and tools (export, fixes, duplicates) - with preview,
+confirmation, folder scan, log view, the rules editor (template, reload, system
+editor and conflict protection), settings, fine-tuning and the undo window.
+
+The controls are comfortable and rounded (36 px inputs and buttons at 100 %,
+8 px corners, flat surfaces) with a small icon on every button - the gear,
+folder, refresh and undo marks are drawn by Qt itself at 1x to 4x, so they stay
+sharp at every display scale and follow the light or dark theme. The interface
+also follows the desktop scale and adds a little extra size on very large
+desktops (WQHD, 4K, ultrawide), so it stays readable when such a monitor runs
+at 100 %. The widgets are the native Qt ones: real check boxes, spin boxes and
+combo boxes for the tool options, the platform file dialogs, and `Ctrl+1`…`Ctrl+5`
+to switch tabs. The window uses the project icon and remembers its size and
+position.
 
 ## Command line
 
@@ -150,7 +172,7 @@ Example & Co
 Foo/Bar = Foo / Bar
 ```
 
-- Create a template with `sortiton rules --template`, or use "Custom Rules …"
+- Create a template with `sortiton rules --template`, or use "Custom Rules"
   in the GUI.
 - Run `sortiton rules` to check loaded rules and warnings.
 - Every rule is in the file: the former built-in artist, regex and genre
@@ -185,7 +207,7 @@ sortiton restore --apply           # perform the undo
 | `SORTITON_BACKUP` | `false` disables the backup |
 | `SORTITON_JOURNAL` | `false` disables the run journal (restore then has nothing to work with) |
 | `SORTITON_FOLDER` / `SORTITON_TARGET` | GUI source folder / library target for sorting and the all-in-one operation; override saved values |
-| `SORTITON_UI_SCALE` | UI scale of the GUI, e.g. `1.25` (default: screen DPI) |
+| `SORTITON_QT_SCALE` | Extra UI scale of the Qt window, e.g. `1.25` (default: automatic for the desktop size) |
 
 ## Contributing
 

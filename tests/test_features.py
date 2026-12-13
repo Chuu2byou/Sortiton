@@ -255,13 +255,13 @@ def test_features_isolation() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name in {"sortiton.gui", "sortiton.tasks"} or \
-                            alias.name.startswith(("sortiton.gui.", "sortiton.tasks.")):
+                    if alias.name in {"sortiton.gui_qt", "sortiton.tasks"} or \
+                            alias.name.startswith(("sortiton.gui_qt.", "sortiton.tasks.")):
                         imports.append(f"{path.name}:{node.lineno} import {alias.name}")
             elif isinstance(node, ast.ImportFrom):
                 module = node.module or ""
                 if module in {"gui", "tasks"} or \
-                        module.startswith(("sortiton.gui", "sortiton.tasks")):
+                        module.startswith(("sortiton.gui_qt", "sortiton.tasks")):
                     imports.append(f"{path.name}:{node.lineno} from {module}")
                 for alias in node.names:
                     if alias.name in {"gui", "tasks"}:

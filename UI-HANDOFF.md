@@ -1,61 +1,18 @@
 # Sortiton: UI Handoff
 
-Status: 25 October 2026. Design recommendation; not implemented.
+Status: 25 October 2026. Design specification, implemented in
+`sortiton/gui_qt`. The earlier Tkinter prototype has been removed.
 
 ## Decision
 
 Sortiton should feel like a tool for checking and editing a music collection,
-not like a long settings page. The recommended layout is a compact, two-column
-workspace: operation and rules on the left, preview on the right, and approval
-and status at the bottom. Additional window space should show more content
-that users can review.
+not like a long settings page. The layout is a compact, two-column workspace:
+operation and rules on the left, preview on the right, and approval and status
+at the bottom. Additional window space shows more content that users can
+review.
 
-Keep Tkinter for now. The greatest benefit comes from improving the
-information architecture, not from new colours or a framework change. Decide
-separately on a future PySide6 migration if a large file table, native
-accessibility and better desktop integration cannot be achieved adequately
-with Tkinter. That would be a separate project involving new dependencies and
-packaging work.
-
-## Findings and evidence
-
-The README screenshot, current window layout, design values, preview/result
-widgets and existing GUI tests were reviewed. The current application was
-measured under Xvfb at 100% UI scaling in three window sizes and captured at
-1920 x 1080.
-
-The current UI differs from the README screenshot: it has five pages, page
-headings and additional folder/mode fields.
-
-| Window | Form width | Form height | Action row y | Result height |
-| --- | ---: | ---: | ---: | ---: |
-| 900 x 600 | 841 px | 714 px | 321 px | 176 px |
-| 1920 x 1080 | 1120 px | 714 px | 801 px | 176 px |
-| 2560 x 1440 | 1120 px | 714 px | 1161 px | 176 px |
-
-These values describe the initial state of the "Clean tags" page. At 900 x 600,
-the form is scrollable as expected. At 2560 x 1440, it uses only about 44% of
-the window width, leaving roughly 360 px unused between the form and action
-row. The result area does not grow.
-
-The width limit and centering are controlled by
-[`_resize_content_canvas`](sortiton/gui/mixins/layout.py#L318). The flexible
-height is assigned to the content row, while the result has a fixed minimum
-height:
-[`_build_window`](sortiton/gui/mixins/layout.py#L179). The form and fixed rows
-use different width calculations:
-[`_content_inset`](sortiton/gui/mixins/layout.py#L47). At 2560 px, the form
-starts at x=720 and the action row at x=713. The scrollbar is also at the
-outer edge of the window, far from the form.
-
-This explains the poor use of space in large windows. No specific overlap was
-found. Maximizing under KDE/Wayland, window decorations, multiple monitors and
-HiDPI have not been verified yet.
-
-The dated appearance is a design assessment: many large borders, nested
-preview frames, uppercase labels, mostly dark surfaces and scattered actions
-give important and secondary information similar visual weight. The preview
-remains a small summary block instead of the primary workspace.
+The Qt interface is the single graphical interface. It reuses the shared core,
+preview logic and colour palettes; no second GUI is maintained.
 
 ## Target layout
 
@@ -123,10 +80,10 @@ artwork when reliable cover data is unavailable.
 
 Never convey status using colour alone: add text and an icon. Check the final
 light and dark colour combinations against WCAG AA. Use one consistent icon
-set, such as Lucide prepared as PNG assets for Tkinter, instead of mixed
-Unicode symbols. Folder, refresh, settings and undo controls need icons,
-tooltips and accessible names. Keep text on primary commands. Show keyboard
-focus clearly; avoid blinking effects and decorative animations.
+set, drawn by the interface itself, instead of mixed Unicode symbols. Folder,
+refresh, settings and undo controls need icons, tooltips and accessible names.
+Keep text on primary commands. Show keyboard focus clearly; avoid blinking
+effects and decorative animations.
 
 ## Interaction and safety rules
 
@@ -141,47 +98,44 @@ focus clearly; avoid blinking effects and decorative animations.
 | Execution running | Show progress and Cancel; lock configuration |
 | Complete / partially failed | Show counters, error details, log and restore |
 
-Keep preview and execution separate. The existing
-[`_preview_ready`](sortiton/gui/mixins/run.py#L397) check must not be removed
-by the redesign. Changed folders, rules, patterns or modes must continue to
-invalidate approval. Show backup status; the existing confirmation shows
-scope, target and file operation. Keep the special warnings for moves and
-duplicates. Cancellation is not rollback; restore is a separate operation.
+Keep preview and execution separate. The preview signature in
+[`sortiton/gui_qt/window.py`](sortiton/gui_qt/window.py) must keep invalidating
+approval when folders, rules, patterns or modes change. Show backup status;
+the confirmation shows scope, target and file operation. Keep the special
+warnings for moves and duplicates. Cancellation is not rollback; restore is a
+separate operation.
 
 Tags: preview by file and tag field. Rename/sort: source path, target path and
 operation. All: distinguish the steps clearly. Tools: retain existing
 feature-specific options and status values; do not force export and duplicates
 into a tag table.
 
-## Implementation handoff
+## Implementation
 
-### Package 1: Layout without backend changes
+- [`sortiton/gui_qt/window.py`](sortiton/gui_qt/window.py): main window,
+  settings, restore dialog and the preview/result states.
+- [`sortiton/gui_qt/tools.py`](sortiton/gui_qt/tools.py): tools page and the
+  fine-tuning controls of the settings window.
+- [`sortiton/gui_qt/widgets.py`](sortiton/gui_qt/widgets.py): segments, combo
+  box, status dot and pills.
+- [`sortiton/gui_qt/theme.py`](sortiton/gui_qt/theme.py): style sheet, fonts and
+  desktop-aware scaling.
+- [`sortiton/preview.py`](sortiton/preview.py): toolkit-free plan aggregation,
+  signatures and rendered rows.
+- [`sortiton/feature_form.py`](sortiton/feature_form.py): sections, labels and
+  grid placement of the tool forms.
+- [`sortiton/palette.py`](sortiton/palette.py): colour palettes and theme
+  detection.
 
-In [`layout.py`](sortiton/gui/mixins/layout.py), move configuration and preview
-into a split workspace. The flexible grid row belongs to the preview, not to
-an empty canvas area. Replace separate centering formulas with one shared
-outer margin. In [`log.py`](sortiton/gui/mixins/log.py), open results and logs
-on demand; combine status and approval in a stable bottom row. Keep colours,
-spacing and typography centralized in
-[`design.py`](sortiton/gui/design.py), and adapt widgets and forms to them.
-
-Initially use the existing aggregated preview and label it clearly as a
-summary. Do not offer search or filters that scan only a few examples while
+Initially the preview uses the existing aggregated plan and is labelled clearly
+as a summary. Do not offer search or filters that scan only a few examples while
 implying completeness.
 
-### Package 2: Complete review view
-
-[`PreviewCard`](sortiton/gui/panels.py#L29) currently shows examples.
-[`_absorb_plan`](sortiton/gui/mixins/run.py#L303) aggregates events, and
-[`_plan_rows`](sortiton/gui/mixins/run.py#L451) shows only the first example
-per tag field and the first path pair for file operations. A complete table
-therefore needs more than replacing a widget.
-
-Review plan events from [`output.py`](sortiton/output.py) for usable file and
-field information. Then build a separate structured read model with run ID,
-path, operation, field, old/new value and a status supported by the evidence.
-Show rule provenance only when it is actually supplied. Bound memory use;
-page large plans or spill them to temporary storage. Do not create a Tk label
+Review plan events from [`sortiton/output.py`](sortiton/output.py) for usable
+file and field information. Then build a separate structured read model with run
+ID, path, operation, field, old/new value and a status supported by the
+evidence. Show rule provenance only when it is actually supplied. Bound memory
+use; page large plans or spill them to temporary storage. Do not create a label
 for every change.
 
 Only then enable file-level search, filters and detail view. The table is
@@ -213,15 +167,11 @@ separate decision. Keep all visible text in both German and English in
   confirmation and cancellation. Icons alone need tooltips.
 - Tests for current/stale previews, locking during a run, backup, errors and
   restore remain green.
-- For Package 2, test 10,000 changes with synthetic data. Search, scrolling
-  and cancellation must not noticeably block the UI thread. Completeness and
-  counters must match the plan.
-- Add layout regression tests to [`test_gui.py`](tests/test_gui.py); currently
-  it covers small windows and scrolling, but not a wide adaptive workspace.
-  Then run the existing project gate.
+- For the complete review view, test 10,000 changes with synthetic data. Search,
+  scrolling and cancellation must not noticeably block the UI thread.
+  Completeness and counters must match the plan.
+- Add layout regression tests for a wide adaptive workspace in
+  [`test_gui_qt.py`](tests/test_gui_qt.py). Then run the existing project gate.
 - Use only synthetic paths and data for screenshots: wide/narrow layouts,
   light/dark appearance, preview, run and error states. Also test actual
   maximizing under KDE/Wayland and switching monitors.
-
-Handoff goal: approve Package 1 first. Start Package 2 only after layout and
-safety are stable and the read model has been agreed.

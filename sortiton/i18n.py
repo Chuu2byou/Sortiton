@@ -543,7 +543,7 @@ vocaloid = Vocaloid
 # Foo/Bar = Foo / Bar""",
 
     "gui.window.title": "Sortiton",
-    "gui.button.custom_rules": "Custom Rules …",
+    "gui.button.custom_rules": "Custom Rules",
     "gui.chip.tool_ok": "{tool} ✓ {version}",
     "gui.chip.tool_ok_noversion": "{tool} ✓",
     "gui.chip.tool_missing": "{tool} missing",
@@ -579,7 +579,7 @@ vocaloid = Vocaloid
     "gui.mode.move": "Move",
     "gui.label.log": "Log",
     "gui.hint.tags": ("Cleans artist, album artist, title, album and genre. Own rules go "
-                     "into “Custom Rules …”, top right. Files are never moved or sorted. "
+                     "into “Custom Rules”, top right. Files are never moved or sorted. "
                      "With a target the folder is copied there and only the copies are "
                      "cleaned; the source keeps its tags."),
     "gui.hint.rename_placeholders": "Placeholders: %artist%  %albumartist%  %album%  %title%",
@@ -679,6 +679,9 @@ vocaloid = Vocaloid
     "gui.rules.status.missing": "The rule file does not exist on disk",
     "gui.button.reload": "Reload",
     "gui.button.overwrite": "Overwrite",
+    "gui.button.discard": "Discard",
+    "gui.button.keep_editing": "Keep editing",
+    "gui.button.replace": "Replace",
     "gui.rules.conflict.title": "Rule file changed outside the editor",
     "gui.rules.conflict.text": ("The file was changed by another program since it was opened. "
                                 "Reload the external version, overwrite it with the editor "
@@ -781,6 +784,10 @@ vocaloid = Vocaloid
     "gui.preview.details.truncated": ("Only the first {shown} of {total} changes "
                                       "are shown."),
     "gui.preview.details.empty_value": "(empty)",
+    "gui.preview.column.field": "Field",
+    "gui.preview.column.old": "Before",
+    "gui.preview.column.new": "After",
+    "gui.preview.column.more": "More",
     "gui.field.artist": "Artist",
     "gui.field.album_artist": "Album artist",
     "gui.field.title": "Title",
@@ -863,7 +870,7 @@ vocaloid = Vocaloid
     "restore.list.none": "  No journals yet ({path}).",
     "restore.list.empty": "no changes",
     "restore.list.entry": "  {name}   {start}   {summary}",
-    "gui.button.undo": "Undo last run …",
+    "gui.button.undo": "Undo last run",
     "gui.job.restore": "undo",
     "gui.restore.title": "Undo a run",
     "gui.restore.heading": "Undo the changes of an earlier run",
@@ -1440,7 +1447,7 @@ vocaloid = Vocaloid
 # Foo/Bar = Foo / Bar""",
 
     "gui.window.title": "Sortiton",
-    "gui.button.custom_rules": "Eigene Regeln …",
+    "gui.button.custom_rules": "Eigene Regeln",
     "gui.chip.tool_ok": "{tool} ✓ {version}",
     "gui.chip.tool_ok_noversion": "{tool} ✓",
     "gui.chip.tool_missing": "{tool} fehlt",
@@ -1476,7 +1483,7 @@ vocaloid = Vocaloid
     "gui.mode.move": "Verschieben",
     "gui.label.log": "Protokoll",
     "gui.hint.tags": ("Bereinigt Künstler, Album-Künstler, Titel, Album und Genre. Eigene "
-                      "Regeln: „Eigene Regeln …“ oben rechts. Dateien werden nie "
+                      "Regeln: „Eigene Regeln“ oben rechts. Dateien werden nie "
                       "verschoben oder sortiert. Mit einem Zielordner wird der Ordner "
                       "dorthin kopiert und nur die Kopien werden bereinigt; die Quelle "
                       "behält ihre Tags."),
@@ -1579,6 +1586,9 @@ vocaloid = Vocaloid
     "gui.rules.status.missing": "Die Regeldatei existiert nicht auf der Festplatte",
     "gui.button.reload": "Neu laden",
     "gui.button.overwrite": "Überschreiben",
+    "gui.button.discard": "Verwerfen",
+    "gui.button.keep_editing": "Weiter bearbeiten",
+    "gui.button.replace": "Ersetzen",
     "gui.rules.conflict.title": "Regeldatei wurde extern geändert",
     "gui.rules.conflict.text": ("Die Datei wurde seit dem Öffnen von einem anderen Programm "
                                 "geändert. Lade die externe Fassung neu, überschreibe sie mit "
@@ -1681,6 +1691,10 @@ vocaloid = Vocaloid
     "gui.preview.details.truncated": ("Es werden nur die ersten {shown} von {total} "
                                       "Änderungen angezeigt."),
     "gui.preview.details.empty_value": "(leer)",
+    "gui.preview.column.field": "Feld",
+    "gui.preview.column.old": "Vorher",
+    "gui.preview.column.new": "Nachher",
+    "gui.preview.column.more": "Weitere",
     "gui.field.artist": "Künstler",
     "gui.field.album_artist": "Album-Künstler",
     "gui.field.title": "Titel",
@@ -1765,7 +1779,7 @@ vocaloid = Vocaloid
     "restore.list.none": "  Noch keine Journale ({path}).",
     "restore.list.empty": "keine Änderungen",
     "restore.list.entry": "  {name}   {start}   {summary}",
-    "gui.button.undo": "Letzten Lauf rückgängig …",
+    "gui.button.undo": "Letzten Lauf rückgängig",
     "gui.job.restore": "Rückgängig",
     "gui.restore.title": "Lauf rückgängig machen",
     "gui.restore.heading": "Die Änderungen eines früheren Laufs zurücknehmen",

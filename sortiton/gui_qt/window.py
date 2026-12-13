@@ -1,0 +1,1625 @@
+"""The Qt main window.
+
+Structure:
+
+* header: underlined navigation tabs on the left, preview/apply on the right
+* workspace: configuration column (flat card) and preview column
+* result row: counters of the last run plus the newest log lines
+* footer: settings, status dot, progress, cancel, undo and logs
+
+All domain work (paths, rules, previews, tasks) comes from the shared modules;
+the window only wires it to Qt widgets.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import (
+    QColor, QIcon, QKeySequence, QShortcut, QTextCharFormat, QTextCursor,
+)
+from PySide6.QtWidgets import (
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from .. import config, external, feature_form, i18n, journal, palette, preview, rules, settings
+from ..core_features import PATTERN_DEFAULT
+from ..core_pages import CORE_PAGES, core_page
+from ..formatting import fmt_number, pretty_path
+from ..log_history import line_marker
+from ..paths import PathProblem, check_core_paths
+from ..tasks import cmd_all, cmd_rename, cmd_restore, cmd_sort, cmd_tags
+from . import icons, theme
+from .rules_dialog import RulesDialog
+from .runner import ScanRunner, TaskRunner
+from .tools import FineTuningForm, ToolsPage
+from .widgets import Combo, Pill, SegmentedControl, StatusDot
+
+_COMMANDS = {"tags": cmd_tags, "rename": cmd_rename, "sort": cmd_sort, "all": cmd_all}
+
+#: Every navigation tab, in the order the header shows them.
+TAB_KEYS = tuple(page.key for page in CORE_PAGES) + ("tools",)
+
+#: Set to keep the window from reading or writing its own state (tests).
+STATE_VARIABLE = "SORTITON_NO_WINDOW_STATE"
+
+_LOG_MAX_LINES = 5000
+_LOG_TRIM_LINES = 1000
+_RECENT_LINES = 3
+
+
+class SettingsDialog(QDialog):
+    """Language, appearance, backup, track numbers and the tool fine-tuning."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(i18n.t("gui.settings.title"))
+        self._resize_for_screen()
+        self.setSizeGripEnabled(True)
+
+        self.language = Combo()
+        self.language.addItem(i18n.t("gui.language.en"), "en")
+        self.language.addItem(i18n.t("gui.language.de"), "de")
+        self.language.setCurrentIndex(max(0, self.language.findData(i18n.get_language())))
+
+        self.theme = Combo()
+        for mode in settings.THEME_MODES:
+            self.theme.addItem(i18n.t("gui.theme." + mode), mode)
+        self.theme.setCurrentIndex(max(0, self.theme.findData(settings.resolve_theme())))
+
+        self.backup = QCheckBox(i18n.t("gui.confirm.backup"))
+        self.backup.setChecked(settings.resolve_backup())
+
+        self.track_format = Combo()
+        for value in settings.TRACK_FORMATS:
+            self.track_format.addItem(i18n.t("gui.number." + value), value)
+        self.track_format.setCurrentIndex(
+            max(0, self.track_format.findData(settings.resolve_track_format())))
+
+        body = QWidget()
+        body.setObjectName("Card")
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(theme.px(4), theme.px(4), theme.px(12), theme.px(4))
+        body_layout.setSpacing(0)
+        body_layout.addWidget(self._heading(i18n.t("gui.settings.language")))
+        body_layout.addWidget(self.language)
+        body_layout.addSpacing(theme.px(16))
+        body_layout.addWidget(self._heading(i18n.t("gui.settings.theme")))
+        body_layout.addWidget(self.theme)
+        body_layout.addSpacing(theme.px(16))
+        body_layout.addWidget(self._heading(i18n.t("gui.settings.numbers")))
+        body_layout.addWidget(self.track_format)
+        body_layout.addSpacing(theme.px(10))
+        body_layout.addWidget(self.backup)
+        body_layout.addSpacing(theme.px(20))
+        body_layout.addWidget(self._heading(i18n.t("gui.settings.tools")))
+        body_layout.addSpacing(theme.px(6))
+        body_layout.addLayout(self._tool_pills())
+        body_layout.addSpacing(theme.px(20))
+        self.fine_tuning = FineTuningForm()
+        body_layout.addWidget(self.fine_tuning)
+        body_layout.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(body)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText(
+            i18n.t("gui.button.save"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
+            i18n.t("gui.button.cancel"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(theme.px(16), theme.px(16), theme.px(16), theme.px(12))
+        layout.addWidget(scroll, 1)
+        layout.addWidget(buttons)
+
+    def _resize_for_screen(self) -> None:
+        """Open comfortably large, with the same desktop-relative room as the window."""
+        parent = self.parentWidget()
+        screen = parent.screen() if parent is not None else None
+        area = screen.availableGeometry() if screen is not None else None
+        width, height = theme.px(760), theme.px(880)
+        if area is not None:
+            width = min(width, max(area.width() - theme.px(80), theme.px(540)))
+            height = min(height, max(area.height() - theme.px(80), theme.px(600)))
+        self.resize(width, height)
+        self.setMinimumSize(min(theme.px(540), width), min(theme.px(600), height))
+
+    def _heading(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("Section")
+        return label
+
+    def _tool_pills(self) -> QHBoxLayout:
+        """Show which external programs the features can use right now."""
+        row = QHBoxLayout()
+        row.setSpacing(theme.px(8))
+        for tool in external.TOOLS:
+            if external.available(tool):
+                version = external.version(tool)
+                text = (i18n.t("gui.chip.tool_ok", tool=tool.key, version=version)
+                        if version else
+                        i18n.t("gui.chip.tool_ok_noversion", tool=tool.key))
+                row.addWidget(Pill(text, "ok"))
+            else:
+                row.addWidget(Pill(i18n.t("gui.chip.tool_missing", tool=tool.key),
+                                   "warn"))
+        row.addStretch(1)
+        return row
+
+    def tool_values(self) -> dict[str, str]:
+        """The fine-tuning values for the ``[tools]`` section."""
+        return self.fine_tuning.values()
+
+
+class RestoreDialog(QDialog):
+    """Pick a journal, show its plan and undo the run."""
+
+    def __init__(self, parent: "MainWindow") -> None:
+        super().__init__(parent)
+        self._window = parent
+        self.setWindowTitle(i18n.t("gui.restore.title"))
+        self.resize(theme.px(880), theme.px(560))
+
+        layout = QVBoxLayout(self)
+        heading = QLabel(i18n.t("gui.restore.heading"))
+        heading.setObjectName("Title")
+        heading.setFont(theme.app_fonts(parent._app())["title"])
+        layout.addWidget(heading)
+        note = QLabel(i18n.t("gui.restore.note"))
+        note.setObjectName("Muted")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        body = QHBoxLayout()
+        left = QVBoxLayout()
+        left.addWidget(self._section(i18n.t("gui.restore.journals")))
+        self.journals = QListWidget()
+        self.journals.setMinimumWidth(theme.px(260))
+        self.journals.currentRowChanged.connect(self._show_plan)
+        left.addWidget(self.journals, 1)
+        body.addLayout(left, 1)
+
+        right = QVBoxLayout()
+        right.addWidget(self._section(i18n.t("gui.section.preview")))
+        self.summary = QLabel(i18n.t("gui.restore.pick"))
+        self.summary.setObjectName("Muted")
+        self.summary.setWordWrap(True)
+        right.addWidget(self.summary)
+        self.plan = QPlainTextEdit()
+        self.plan.setObjectName("Editor")
+        self.plan.setReadOnly(True)
+        self.plan.setFont(theme.app_fonts(parent._app())["mono"])
+        right.addWidget(self.plan, 1)
+        body.addLayout(right, 2)
+        layout.addLayout(body, 1)
+
+        buttons = QHBoxLayout()
+        self.keep_copies = QCheckBox(i18n.t("gui.confirm.keep_copies"))
+        buttons.addWidget(self.keep_copies)
+        buttons.addStretch(1)
+        close = QPushButton(i18n.t("gui.button.close"))
+        close.setObjectName("Quiet")
+        close.clicked.connect(self.reject)
+        buttons.addWidget(close)
+        self.undo_button = QPushButton(i18n.t("gui.restore.run"))
+        self.undo_button.setObjectName("Apply")
+        self.undo_button.setEnabled(False)
+        self.undo_button.clicked.connect(self._undo)
+        buttons.addWidget(self.undo_button)
+        layout.addLayout(buttons)
+
+        self._paths: list[Path] = []
+        self._load()
+
+    def _section(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("Section")
+        return label
+
+    def _load(self) -> None:
+        self._paths = journal.find_journals()
+        if not self._paths:
+            self.summary.setText(i18n.t("gui.restore.none"))
+            return
+        for path in self._paths:
+            header = journal.read_header(path)
+            counts = journal.summarize(journal.plan_restore(path))
+            summary = ", ".join(f"{op} {count}" for op, count in counts.items())
+            item = QListWidgetItem(f"{path.name}\n{str(header.get('ts', ''))[:16]}"
+                                   f"  {summary}")
+            item.setSizeHint(QSize(0, theme.px(44)))
+            self.journals.addItem(item)
+        self.journals.setCurrentRow(0)
+
+    def _show_plan(self, row: int) -> None:
+        if not 0 <= row < len(self._paths):
+            self.undo_button.setEnabled(False)
+            return
+        events = journal.plan_restore(self._paths[row])
+        if not events:
+            self.summary.setText(i18n.t("gui.restore.empty"))
+            self.plan.setPlainText("")
+            self.undo_button.setEnabled(False)
+            return
+        counts = journal.summarize(events)
+        parts = ", ".join(f"{op} {count}" for op, count in counts.items())
+        self.summary.setText(i18n.t("gui.restore.summary", total=len(events), parts=parts))
+        lines = []
+        for event in events[:200]:
+            lines.append(f"{event.get('op', '')}  {event.get('path', '')}")
+        if len(events) > 200:
+            lines.append(i18n.t("gui.restore.more", count=len(events) - 200))
+        self.plan.setPlainText("\n".join(lines))
+        self.undo_button.setEnabled(True)
+
+    def _undo(self) -> None:
+        row = self.journals.currentRow()
+        if not 0 <= row < len(self._paths):
+            return
+        path = self._paths[row]
+        events = journal.plan_restore(path)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(i18n.t("gui.confirm.restore.title"))
+        box.setText(i18n.t("gui.confirm.restore.text", changes=len(events)))
+        box.setInformativeText(i18n.t("gui.restore.note"))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok
+                               | QMessageBox.StandardButton.Cancel)
+        box.button(QMessageBox.StandardButton.Ok).setText(i18n.t("gui.confirm.ok"))
+        box.button(QMessageBox.StandardButton.Cancel).setText(i18n.t("gui.button.cancel"))
+        if box.exec() != QMessageBox.StandardButton.Ok:
+            return
+        self.accept()
+        self._window._run_restore(path, self.keep_copies.isChecked())
+
+
+class MainWindow(QMainWindow):
+    """The Sortiton window in Qt."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle(i18n.t("gui.window.title"))
+        self.resize(self._initial_size())
+
+        self.runner = TaskRunner(self)
+        self.runner.log.connect(self._log_line)
+        self.runner.progress.connect(self._set_progress)
+        self.runner.plan.connect(self._absorb_plan)
+        self.runner.stats.connect(self._absorb_stats)
+        self.runner.finished.connect(self._finish)
+
+        self.scanner = ScanRunner(self)
+        self.scanner.stats.connect(self._absorb_scan_stats)
+        self.scanner.finished.connect(self._scan_finished)
+
+        self._plans: dict[str, dict] = {}
+        self._pages: dict[str, dict[str, QWidget]] = {}
+        self._holders: dict[str, QWidget] = {}
+        self._tools_buttons: dict[str, QWidget] = {}
+        self._iconed: list[tuple[QPushButton, str]] = []
+        self._job_page = ""
+        self._job_signature: tuple | None = None
+        self._job_applied = False
+        self._log_lines = 0
+        self._history: list[str] = []
+        self._backup = settings.resolve_backup()
+        self._track_format = settings.resolve_track_format()
+        self._theme = palette.resolve_theme()
+        self._last_result_kind = ""
+        self._last_result_values: dict = {}
+        self._last_export: Path | None = None
+        self._scan_page = ""
+        self._switching = False
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(400)
+        self._save_timer.timeout.connect(self._save_folders)
+
+        self._load_window_icon()
+        self._build()
+        self._build_pages()
+        self._install_shortcuts()
+        self._restore_geometry()
+        self._load_folders()
+        self._log_rules(i18n.t("gui.rules.prefix"))
+        self._refresh_preview_states()
+        self._refresh_folder_stats("tags", manual=False)
+
+    # --- construction -----------------------------------------------------
+    def _build(self) -> None:
+        central = QWidget()
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(theme.px(24), theme.px(16), theme.px(24), theme.px(12))
+        outer.setSpacing(0)
+
+        outer.addLayout(self._build_header())
+        outer.addSpacing(8)
+        outer.addWidget(self._rule_line())
+        outer.addWidget(self._build_workspace(), 1)
+        self._bottom = QWidget()
+        bottom_layout = QVBoxLayout(self._bottom)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.setSpacing(0)
+        bottom_layout.addWidget(self._build_result_area())
+        bottom_layout.addWidget(self._build_log_view())
+        outer.addWidget(self._bottom)
+        outer.addWidget(self._rule_line())
+        outer.addLayout(self._build_footer())
+        self.setCentralWidget(central)
+
+    def _rule_line(self) -> QFrame:
+        line = QFrame()
+        line.setFixedHeight(max(1, theme.px(1)))
+        line.setStyleSheet(f"background: {palette.colours(self._theme)['BORDER']};")
+        return line
+
+    def _build_header(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+
+        self.tabs = SegmentedControl(variant="tab")
+        for key in TAB_KEYS:
+            self.tabs.addItem(i18n.t("gui.tab." + key), key)
+        self.tabs.currentIndexChanged.connect(self._on_tab_changed)
+        row.addWidget(self.tabs, 0, Qt.AlignmentFlag.AlignLeft)
+
+        row.addStretch(1)
+
+        self._actions = QHBoxLayout()
+        self._actions.setSpacing(theme.px(8))
+        row.addLayout(self._actions)
+        return row
+
+    def _build_workspace(self) -> QWidget:
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(max(1, theme.px(1)))
+        splitter.setChildrenCollapsible(False)
+
+        self._config_card = QWidget()
+        self._config_card.setObjectName("Card")
+        config_layout = QVBoxLayout(self._config_card)
+        config_layout.setContentsMargins(0, 0, 0, 0)
+        config_layout.setSpacing(0)
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll_body = QWidget()
+        self._scroll_body.setObjectName("Card")
+        self._scroll_layout = QVBoxLayout(self._scroll_body)
+        self._scroll_layout.setContentsMargins(theme.px(16), theme.px(16), theme.px(16), theme.px(16))
+        self._scroll_layout.setSpacing(0)
+        self._scroll.setWidget(self._scroll_body)
+        config_layout.addWidget(self._scroll)
+        splitter.addWidget(self._config_card)
+
+        self._preview_card = QWidget()
+        self._preview_card.setObjectName("Card")
+        preview_layout = QVBoxLayout(self._preview_card)
+        preview_layout.setContentsMargins(theme.px(16), theme.px(16), theme.px(16), theme.px(16))
+        preview_layout.setSpacing(theme.px(6))
+        preview_layout.addWidget(self._build_preview())
+        splitter.addWidget(self._preview_card)
+
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([theme.px(560), theme.px(620)])
+        self._splitter = splitter
+        return splitter
+
+    def _build_preview(self) -> QWidget:
+        holder = QWidget()
+        holder.setObjectName("Card")
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(theme.px(6))
+
+        heading = QLabel(i18n.t("gui.section.preview_summary"))
+        heading.setObjectName("Section")
+        layout.addWidget(heading)
+
+        self._preview_summary = QLabel("")
+        self._preview_summary.setObjectName("Muted")
+        self._preview_summary.setWordWrap(True)
+        layout.addWidget(self._preview_summary)
+
+        self._preview_table = QTableWidget(0, 5)
+        self._preview_table.setHorizontalHeaderLabels([
+            i18n.t("gui.preview.column.field"), i18n.t("gui.preview.column.old"), "",
+            i18n.t("gui.preview.column.new"), i18n.t("gui.preview.column.more")])
+        self._preview_table.verticalHeader().setVisible(False)
+        self._preview_table.setAlternatingRowColors(True)
+        self._preview_table.setShowGrid(False)
+        self._preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._preview_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self._preview_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        header = self._preview_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(2, theme.px(24))
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self._preview_table, 1)
+
+        layout.addStretch(1)
+        self._preview_hint = QLabel("")
+        self._preview_hint.setObjectName("Faint")
+        self._preview_hint.setWordWrap(True)
+        layout.addWidget(self._preview_hint)
+        return holder
+
+    def _build_result_area(self) -> QWidget:
+        self._result_area = QWidget()
+        self._result_area.setObjectName("Card")
+        outer = QVBoxLayout(self._result_area)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._rule_line())
+        layout = QHBoxLayout()
+        layout.setContentsMargins(theme.px(16), theme.px(12), theme.px(16), theme.px(12))
+        layout.setSpacing(theme.px(24))
+        outer.addLayout(layout, 1)
+
+        left = QVBoxLayout()
+        left.setSpacing(theme.px(4))
+        title = QLabel(i18n.t("gui.section.result"))
+        title.setObjectName("Section")
+        left.addWidget(title)
+
+        self._counters = QVBoxLayout()
+        self._counters.setSpacing(theme.px(2))
+        left.addLayout(self._counters)
+        left.addStretch(1)
+        layout.addLayout(left, 1)
+
+        right = QVBoxLayout()
+        right.setSpacing(theme.px(4))
+        recent_title = QLabel(i18n.t("gui.label.last_entries"))
+        recent_title.setObjectName("Faint")
+        right.addWidget(recent_title)
+        self._recent = QLabel("")
+        self._recent.setObjectName("Muted")
+        self._recent.setFont(theme.app_fonts(self._app())["mono"])
+        self._recent.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        right.addWidget(self._recent, 1)
+        layout.addLayout(right, 1)
+
+        self._details_button = QPushButton(i18n.t("gui.button.details"))
+        self._details_button.setObjectName("Quiet")
+        self._details_button.clicked.connect(self._show_log_view)
+        self._decorate(self._details_button, "list")
+        layout.addWidget(self._details_button, 0, Qt.AlignmentFlag.AlignTop)
+
+        self._result_area.setVisible(False)
+        return self._result_area
+
+    def _build_log_view(self) -> QWidget:
+        view = QWidget()
+        view.setObjectName("Card")
+        layout = QVBoxLayout(view)
+        layout.setContentsMargins(theme.px(16), theme.px(10), theme.px(16), theme.px(10))
+        layout.setSpacing(theme.px(6))
+
+        head = QHBoxLayout()
+        label = QLabel(i18n.t("gui.label.log").upper())
+        label.setObjectName("Faint")
+        head.addWidget(label)
+        head.addStretch(1)
+        back = QPushButton(i18n.t("gui.button.back"))
+        back.setObjectName("Quiet")
+        back.clicked.connect(self._show_result_view)
+        head.addWidget(back)
+        clear = QPushButton(i18n.t("gui.button.clear"))
+        clear.setObjectName("Quiet")
+        clear.clicked.connect(self._clear_log)
+        head.addWidget(clear)
+        layout.addLayout(head)
+
+        self.logbox = QPlainTextEdit()
+        self.logbox.setObjectName("Log")
+        self.logbox.setReadOnly(True)
+        self.logbox.setFont(theme.app_fonts(self._app())["mono"])
+        self.logbox.setMaximumBlockCount(_LOG_MAX_LINES)
+        layout.addWidget(self.logbox, 1)
+        view.setMinimumHeight(theme.px(320))
+        view.setVisible(False)
+        self._log_view = view
+        return view
+
+    def _build_footer(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, theme.px(8), 0, theme.px(4))
+        row.setSpacing(theme.px(10))
+
+        self._settings_button = QPushButton(i18n.t("gui.button.settings"))
+        self._settings_button.clicked.connect(self._open_settings)
+        row.addWidget(self._settings_button)
+        self._decorate(self._settings_button, "gear")
+
+        self._rules_button = QPushButton(i18n.t("gui.button.custom_rules"))
+        self._rules_button.clicked.connect(self._open_rules)
+        row.addWidget(self._rules_button)
+        self._decorate(self._rules_button, "edit")
+
+        row.addStretch(1)
+
+        self._state_dot = StatusDot()
+        row.addWidget(self._state_dot)
+
+        self.status_label = QLabel(i18n.t("gui.status.ready"))
+        self.status_label.setObjectName("Status")
+        row.addWidget(self.status_label)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedWidth(theme.px(220))
+        row.addWidget(self.progress)
+
+        self.progress_label = QLabel("")
+        self.progress_label.setObjectName("Faint")
+        row.addWidget(self.progress_label)
+
+        self.cancel_button = QPushButton(i18n.t("gui.button.cancel"))
+        self.cancel_button.clicked.connect(self.runner.cancel)
+        self.cancel_button.hide()
+        row.addWidget(self.cancel_button)
+
+        self._undo_button = QPushButton(i18n.t("gui.button.undo"))
+        self._undo_button.clicked.connect(self._open_restore)
+        row.addWidget(self._undo_button)
+        self._decorate(self._undo_button, "undo")
+
+        self._logs_button = QPushButton(i18n.t("gui.button.open_logs"))
+        self._logs_button.setObjectName("Quiet")
+        self._logs_button.clicked.connect(self._open_logs)
+        row.addWidget(self._logs_button)
+        self._decorate(self._logs_button, "folder")
+        return row
+
+    # --- window chrome ----------------------------------------------------
+    def _decorate(self, button: QPushButton, name: str) -> None:
+        """Give ``button`` a drawn icon that follows the active theme."""
+        self._iconed.append((button, name))
+        self._apply_icon(button, name)
+
+    def _apply_icon(self, button: QPushButton, name: str) -> None:
+        colours = palette.colours(self._theme)
+        edge = theme.px(icons.SIZE)
+        gap = theme.px(icons.GAP)
+        button.setIcon(icons.icon(name, colours["TEXT_MUTED"], edge, gap))
+        button.setIconSize(QSize(edge + gap, edge))
+
+    def _apply_button_icons(self) -> None:
+        """Re-colour every decorated button after a theme switch."""
+        for button, name in self._iconed:
+            self._apply_icon(button, name)
+
+    def _load_window_icon(self) -> None:
+        """Use the application icon of the project for the window."""
+        path = config.current_paths().assets_dir / "icon.png"
+        if path.is_file():
+            self.setWindowIcon(QIcon(str(path)))
+
+    def _install_shortcuts(self) -> None:
+        """Ctrl+1…5 jump to a tab."""
+        for position, key in enumerate(TAB_KEYS, start=1):
+            shortcut = QShortcut(QKeySequence(f"Ctrl+{position}"), self)
+            shortcut.activated.connect(lambda page=key: self._show_page(page))
+
+    def _settings_store(self) -> QSettings:
+        """Where the window remembers its own state."""
+        return QSettings("Sortiton", "SortitonQt")
+
+    def _restore_geometry(self) -> None:
+        """Reopen at the size and place of the last session."""
+        if os.environ.get(STATE_VARIABLE):
+            return
+        geometry = self._settings_store().value("window/geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+
+    def _save_geometry(self) -> None:
+        """Remember the window frame for the next start."""
+        if os.environ.get(STATE_VARIABLE):
+            return
+        self._settings_store().setValue("window/geometry", self.saveGeometry())
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        self._save_geometry()
+        self._close_with_running_task(event)
+
+    # --- pages ------------------------------------------------------------
+    def _build_pages(self) -> None:
+        """Create the core pages and the tools page inside the scroll body."""
+        for page in CORE_PAGES:
+            widget = QWidget()
+            widget.setObjectName("Card")
+            layout = QVBoxLayout(widget)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(0)
+            self._pages[page.key] = self._build_page(page, layout)
+            layout.addStretch(1)
+            self._scroll_layout.addWidget(widget)
+            widget.setVisible(False)
+            self._holders[page.key] = widget
+        self._holders["tools"] = self._build_tools_page()
+        self._show_page(self._current_page())
+
+    def _build_tools_page(self) -> QWidget:
+        """The tools form; its sections come from the shared feature description."""
+        holder = QWidget()
+        holder.setObjectName("Card")
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self._tools_page = ToolsPage(holder)
+        self._tools_page.register_icons(self._decorate)
+        self._tools_page.changed.connect(self._inputs_changed)
+        self._tools_page.featureChanged.connect(self._tools_feature_changed)
+        layout.addWidget(self._tools_page)
+        layout.addStretch(1)
+        holder.setVisible(False)
+        self._scroll_layout.addWidget(holder)
+        return holder
+
+    def _build_page(self, page, layout: QVBoxLayout) -> dict[str, QWidget]:
+        widgets: dict[str, QWidget] = {}
+
+        title = QLabel(i18n.t("gui.tab." + page.key))
+        title.setObjectName("Title")
+        title.setFont(theme.app_fonts(self._app())["title"])
+        layout.addWidget(title)
+        layout.addSpacing(24)
+
+        layout.addWidget(self._section(i18n.t("gui.section.folders")))
+        layout.addSpacing(theme.px(10))
+
+        # Same grid rhythm and picker spacing as the tools form, so both
+        # folder sections read as one design.
+        folders = QGridLayout()
+        folders.setContentsMargins(0, 0, 0, 0)
+        folders.setHorizontalSpacing(theme.px(14))
+        folders.setVerticalSpacing(theme.px(4))
+        folders.setColumnStretch(0, 1)
+        folders.setColumnStretch(1, 1)
+
+        source_label = QLabel(i18n.t("gui.label.source_folder"))
+        source_label.setObjectName("Muted")
+        folders.addWidget(source_label, 0, 0, 1, 2)
+        source_row = QHBoxLayout()
+        source_row.setSpacing(theme.px(8))
+        source = QLineEdit()
+        source.setPlaceholderText(i18n.t("gui.label.source_folder"))
+        source.setFixedHeight(theme.control_height())
+        change = QPushButton(i18n.t("gui.button.choose_folder"))
+        change.setFixedHeight(theme.control_height())
+        change.clicked.connect(lambda: self._pick_folder(source))
+        self._decorate(change, "folder")
+        source_row.addWidget(source, 1)
+        source_row.addWidget(change)
+        folders.addLayout(source_row, 1, 0, 1, 2)
+
+        target_key = ("gui.label.target_folder." + page.key
+                      if page.key in ("tags", "rename") else "gui.label.target_folder")
+        target_label = QLabel(i18n.t(target_key))
+        target_label.setObjectName("Muted")
+        folders.addWidget(target_label, 2, 0, 1, 2)
+        target_row = QHBoxLayout()
+        target_row.setSpacing(theme.px(8))
+        target = QLineEdit()
+        target.setPlaceholderText(i18n.t(target_key))
+        target.setFixedHeight(theme.control_height())
+        target_change = QPushButton(i18n.t("gui.button.choose_folder"))
+        target_change.setFixedHeight(theme.control_height())
+        target_change.clicked.connect(lambda: self._pick_folder(target))
+        self._decorate(target_change, "folder")
+        target_row.addWidget(target, 1)
+        target_row.addWidget(target_change)
+        folders.addLayout(target_row, 3, 0, 1, 2)
+        layout.addLayout(folders)
+        layout.addSpacing(theme.px(20))
+
+        stats_row = QHBoxLayout()
+        stats = QLabel(i18n.t("gui.stats.unknown"))
+        stats.setObjectName("Muted")
+        stats_row.addWidget(stats)
+        stats_row.addStretch(1)
+        refresh = QPushButton(i18n.t("gui.button.refresh"))
+        refresh.setObjectName("Quiet")
+        self._decorate(refresh, "refresh")
+        refresh.clicked.connect(lambda: self._refresh_folder_stats(page.key))
+        stats_row.addWidget(refresh)
+        layout.addLayout(stats_row)
+        layout.addSpacing(24)
+
+        if page.show_pattern or page.show_mode:
+            layout.addWidget(self._section(i18n.t("gui.section.options")))
+            layout.addSpacing(12)
+        if page.show_pattern:
+            pattern_label = QLabel(i18n.t("gui.label.pattern"))
+            pattern_label.setObjectName("Muted")
+            layout.addWidget(pattern_label)
+            pattern = QLineEdit(PATTERN_DEFAULT)
+            layout.addWidget(pattern)
+            widgets.update(pattern=pattern, pattern_label=pattern_label)
+            layout.addSpacing(12)
+        if page.show_mode:
+            mode_label = QLabel(i18n.t("gui.label.mode"))
+            mode_label.setObjectName("Muted")
+            layout.addWidget(mode_label)
+            mode = SegmentedControl()
+            mode.addItem(i18n.t("gui.mode.copy"), "copy")
+            mode.addItem(i18n.t("gui.mode.move"), "move")
+            mode_row = QHBoxLayout()
+            mode_row.addWidget(mode)
+            mode_row.addStretch(1)
+            layout.addLayout(mode_row)
+            widgets.update(mode=mode, mode_label=mode_label)
+            layout.addSpacing(12)
+        if page.show_pattern_hint:
+            hint = QLabel(i18n.t("gui.hint.rename_placeholders"))
+            hint.setObjectName("Faint")
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
+            widgets["pattern_hint"] = hint
+
+        widgets.update(source=source, target=target, source_label=source_label,
+                       target_label=target_label, target_key=target_key,
+                       source_change=change, target_change=target_change,
+                       stats=stats, refresh=refresh, title=title)
+        for field in ("source", "target", "pattern"):
+            if field in widgets:
+                widgets[field].textChanged.connect(self._inputs_changed)
+        if "mode" in widgets:
+            widgets["mode"].currentIndexChanged.connect(self._inputs_changed)
+        return widgets
+
+    def _section(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("Section")
+        return label
+
+    def _build_actions(self) -> None:
+        """Preview/apply buttons of the active page, in the header."""
+        while self._actions.count():
+            item = self._actions.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                # Detach at once: deleteLater() would keep the old buttons
+                # visible until the event loop runs and they would overlap.
+                widget.setParent(None)
+                widget.deleteLater()
+        # The header holds the buttons of one page only.  Drop the references
+        # of the page that was visible before; its widgets are deleted above,
+        # and touching them later from _set_buttons would crash.
+        for widgets in self._pages.values():
+            widgets.pop("preview", None)
+            widgets.pop("execute", None)
+        page_key = self._current_page()
+        if not page_key:
+            return
+        if page_key == "tools":
+            self._build_tools_actions()
+            return
+        page = core_page(page_key)
+        widgets = self._pages[page_key]
+        preview_button = QPushButton(i18n.t("gui.button.preview_create"))
+        preview_button.setObjectName("Primary")
+        preview_button.clicked.connect(lambda: self._run_core(page_key, False))
+        execute_button = QPushButton(i18n.t(page.execute_key))
+        execute_button.setObjectName("Apply")
+        execute_button.setEnabled(False)
+        execute_button.clicked.connect(lambda: self._run_core(page_key, True))
+        self._actions.addWidget(preview_button)
+        self._actions.addWidget(execute_button)
+        widgets.update(preview=preview_button, execute=execute_button)
+
+    def _build_tools_actions(self) -> None:
+        """Action row of the tools page: preview + run, or a single run button."""
+        feature = self._tools_page.feature()
+        self._tools_buttons = {}
+        if feature is None:
+            return
+        label = feature_form.feature_run_label(feature)
+        if feature.writes:
+            preview_button = QPushButton(i18n.t("gui.button.preview_create"))
+            preview_button.setObjectName("Primary")
+            preview_button.clicked.connect(lambda: self._run_tools(False))
+            execute_button = QPushButton(label)
+            execute_button.setObjectName("Apply")
+            execute_button.setEnabled(False)
+            execute_button.clicked.connect(lambda: self._run_tools(True))
+            self._actions.addWidget(preview_button)
+            self._actions.addWidget(execute_button)
+            self._tools_buttons = {"preview": preview_button, "execute": execute_button}
+            return
+        run_button = QPushButton(label)
+        run_button.setObjectName("Primary")
+        run_button.clicked.connect(lambda: self._run_tools(False))
+        self._actions.addWidget(run_button)
+        self._tools_buttons = {"preview": run_button}
+
+    def _tools_feature_changed(self, _key: str) -> None:
+        """Another tool was picked: swap its buttons and clear the old preview."""
+        if self._current_page() == "tools":
+            self._build_actions()
+        self._refresh_preview_states()
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self._switching:
+            return
+        self._show_page(TAB_KEYS[index] if 0 <= index < len(TAB_KEYS) else "")
+
+    def _show_page(self, page_key: str) -> None:
+        """Show one page and its action row."""
+        if not page_key:
+            return
+        index = TAB_KEYS.index(page_key) if page_key in TAB_KEYS else -1
+        self._switching = True
+        try:
+            if index >= 0:
+                self.tabs.setCurrentIndex(index)
+        finally:
+            self._switching = False
+        for key, holder in self._holders.items():
+            holder.setVisible(key == page_key)
+        self._build_actions()
+        self._scroll.verticalScrollBar().setValue(0)
+        self._render_preview(page_key)
+
+    def _current_page(self) -> str:
+        index = self.tabs.currentIndex()
+        return TAB_KEYS[index] if 0 <= index < len(TAB_KEYS) else ""
+
+    # --- helpers ----------------------------------------------------------
+    def _app(self):
+        from PySide6.QtWidgets import QApplication
+        return QApplication.instance()
+
+    def _initial_size(self) -> QSize:
+        """A comfortable window size for the current desktop.
+
+        The base size grows with the UI scale and with very large screens, but
+        never beyond the usable screen area.  Qt's own desktop scale is already
+        included, so this only reacts to the logical desktop that is left.
+        """
+        app = self._app()
+        scale = theme.ui_scale(app)
+        screen = app.primaryScreen() if app is not None else None
+        if screen is None:
+            return QSize(theme.px(1180, scale), theme.px(820, scale))
+        area = screen.availableGeometry()
+        width = min(max(round(1180 * scale), round(area.width() * 0.72)),
+                    max(1, round(area.width() * 0.92)))
+        height = min(max(round(820 * scale), round(area.height() * 0.80)),
+                     max(1, round(area.height() * 0.92)))
+        return QSize(width, height)
+
+    def _pick_folder(self, field: QLineEdit) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self, i18n.t("gui.dialog.pick_folder"), field.text() or str(Path.home()))
+        if folder:
+            field.setText(folder)
+
+    def _load_folders(self) -> None:
+        folders = settings.restore_folder_values(config.current_paths())
+        for page in CORE_PAGES:
+            widgets = self._pages[page.key]
+            widgets["source"].setText(folders.get(f"{page.key}_source", ""))
+            widgets["target"].setText(folders.get(f"{page.key}_target", ""))
+        self._tools_page.load_folders(settings.read_folder_values())
+        self._tools_page.seed_folders(str(config.current_paths().music_source_dir))
+
+    def _inputs_changed(self, *_args) -> None:
+        self._save_timer.start()
+        self._refresh_preview_states()
+
+    def _save_folders(self) -> None:
+        values = {}
+        for page in CORE_PAGES:
+            widgets = self._pages[page.key]
+            for kind in ("source", "target"):
+                text = widgets[kind].text().strip()
+                try:
+                    values[f"{page.key}_{kind}"] = (
+                        str(Path(text).expanduser().absolute()) if text else "")
+                except (OSError, RuntimeError, ValueError):
+                    values[f"{page.key}_{kind}"] = text
+        for key, text in self._tools_page.folder_values().items():
+            try:
+                values[key] = str(Path(text).expanduser().absolute()) if text else ""
+            except (OSError, RuntimeError, ValueError):
+                values[key] = text
+        settings.save_folder_values(values)
+
+    def _rules_fingerprint(self) -> str:
+        try:
+            stat = config.current_paths().rules_file.stat()
+            return f"{stat.st_mtime_ns}:{stat.st_size}"
+        except OSError:
+            return "-"
+
+    def _signature(self, page_key: str) -> tuple:
+        rules_id = (self._rules_fingerprint(), rules.rules_status()["custom_total"])
+        if page_key == "tools":
+            return preview.signature("tools", self._tools_page.signature_values(),
+                                     rules_id)
+        page = core_page(page_key)
+        widgets = self._pages[page_key]
+        values = [widgets["source"].text(), widgets["target"].text()]
+        if page.show_mode:
+            values.append(widgets["mode"].currentData())
+        if page.show_pattern:
+            values.append(widgets["pattern"].text())
+        if any(option.name == "track_format" for option in page.options):
+            values.append(self._track_format)
+        return preview.signature(page_key, tuple(values), rules_id)
+
+    def _preview_ready(self, page_key: str) -> bool:
+        plan = self._plans.get(page_key)
+        return bool(plan and preview.ready(plan, self._signature(page_key)))
+
+    def _refresh_preview_states(self) -> None:
+        page_key = self._current_page()
+        if page_key:
+            self._render_preview(page_key)
+
+    # --- preview ----------------------------------------------------------
+    def _page_buttons(self, page_key: str) -> dict[str, QWidget]:
+        """The action buttons that belong to one page."""
+        if page_key == "tools":
+            return self._tools_buttons
+        return self._pages.get(page_key) or {}
+
+    def _render_preview(self, page_key: str) -> None:
+        if page_key == "tools" and not self._tools_writes():
+            # A read-only tool has no plan: explain that instead of a table.
+            self._preview_summary.setText(i18n.t("gui.job." + self._tools_key()))
+            self._preview_hint.setText(i18n.t("gui.tools.readonly_note"))
+            self._fill_preview_table(())
+            return
+        state = preview.view(self._plans.get(page_key), self._preview_ready(page_key),
+                             self.runner.running, page_key == self._job_page,
+                             i18n.t, fmt_number, pretty_path)
+        button = self._page_buttons(page_key).get("execute")
+        if button is not None:
+            button.setEnabled(state.enabled)
+        if state.state == "none":
+            self._preview_summary.setText("")
+            self._preview_hint.setText(i18n.t("gui.preview.none"))
+        elif state.state == "running":
+            self._preview_summary.setText(i18n.t("gui.preview.running"))
+            self._preview_hint.setText("")
+        else:
+            self._preview_summary.setText(state.summary)
+            self._preview_hint.setText(
+                "" if state.state == "ready" else i18n.t("gui.preview.stale"))
+        self._fill_preview_table(state.rows)
+        if state.state == "ready" and not state.rows:
+            self._preview_hint.setText(i18n.t("gui.preview.unchanged"))
+
+    def _fill_preview_table(self, rows) -> None:
+        colours = palette.colours(self._theme)
+        self._preview_table.setVisible(bool(rows))
+        self._preview_table.setRowCount(len(rows))
+        for index, (field, old, new, extra, _details, _total) in enumerate(rows):
+            for column, text in enumerate((field, old, "→", new, extra)):
+                item = QTableWidgetItem(str(text))
+                item.setToolTip(str(text))
+                if column == 3:
+                    item.setForeground(QColor(colours["GREEN"]))
+                elif column == 2:
+                    item.setForeground(QColor(colours["TEXT_FAINT"]))
+                elif column in (0, 1):
+                    item.setForeground(QColor(colours["TEXT_MUTED"]))
+                else:
+                    item.setForeground(QColor(colours["TEXT_FAINT"]))
+                self._preview_table.setItem(index, column, item)
+
+    def _absorb_plan(self, event) -> None:
+        preview.absorb_plan(self._plans.get(self._job_page), event)
+
+    def _absorb_stats(self, kind: str, values: dict) -> None:
+        if kind == "scan":
+            return
+        if kind == "export" and values.get("outdir"):
+            self._last_export = Path(str(values["outdir"]))
+        self._render_stats(kind, values)
+
+    def _render_stats(self, kind: str, values: dict) -> None:
+        self._last_result_kind = kind
+        self._last_result_values = dict(values)
+        if kind == "all":
+            rows = [
+                (palette.colours(self._theme)["GREEN"], "✓",
+                 values.get("tags_changed", 0), i18n.t("gui.result.tags_changed")),
+                (palette.colours(self._theme)["GREEN"], "✓",
+                 values.get("renamed", 0), i18n.t("gui.result.renamed")),
+                (palette.colours(self._theme)["GREEN"], "✓",
+                 values.get("sorted_files", 0), i18n.t("gui.result.sorted")),
+                (palette.colours(self._theme)["RED"], "✕",
+                 values.get("errors", 0), i18n.t("gui.result.errors")),
+            ]
+        elif kind == "export":
+            colours = palette.colours(self._theme)
+            rows = [
+                (colours["GREEN"], "✓", values.get("files", 0),
+                 i18n.t("gui.result.analysed")),
+                (colours["RED"], "✕", values.get("errors", 0),
+                 i18n.t("gui.result.errors")),
+                (colours["TEXT_MUTED"], "•", values.get("parts", 0),
+                 i18n.t("gui.result.parts")),
+            ]
+            if values.get("duplicate_groups"):
+                rows.append((colours["YELLOW"], "⚠", values.get("duplicate_groups", 0),
+                             i18n.t("gui.result.duplicates")))
+        else:
+            colours = palette.colours(self._theme)
+            changed_key = ("gui.result.changed" if values.get("applied")
+                           else "gui.result.planned")
+            rows = [
+                (colours["GREEN"], "✓", values.get("changed", 0), i18n.t(changed_key)),
+                (colours["TEXT_MUTED"], "•", values.get("files", 0),
+                 i18n.t("gui.result.analysed")),
+                (colours["YELLOW"], "⚠", values.get("skipped", 0),
+                 i18n.t("gui.result.skipped")),
+                (colours["RED"], "✕", values.get("errors", 0), i18n.t("gui.result.errors")),
+            ]
+            if kind in ("tags", "rename") and values.get("copied"):
+                rows.insert(1, (colours["TEXT_MUTED"], "•", values.get("copied", 0),
+                                i18n.t("gui.result.copied")))
+        self._set_counters(rows)
+        self._result_area.setVisible(True)
+        self._refresh_recent()
+
+    def _set_counters(self, rows: list[tuple[str, str, int, str]]) -> None:
+        while self._counters.count():
+            item = self._counters.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        if not rows:
+            label = QLabel(i18n.t("gui.result.none"))
+            label.setObjectName("Faint")
+            self._counters.addWidget(label)
+            return
+        for colour, glyph, value, text in rows:
+            line = QWidget()
+            line.setObjectName("Card")
+            row = QHBoxLayout(line)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(theme.px(8))
+            mark = QLabel(glyph)
+            mark.setStyleSheet(f"color: {colour};")
+            mark.setFixedWidth(theme.px(14))
+            row.addWidget(mark)
+            number = QLabel(fmt_number(value))
+            number.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            number.setFixedWidth(theme.px(64))
+            row.addWidget(number)
+            label = QLabel(text)
+            label.setObjectName("Muted")
+            row.addWidget(label)
+            row.addStretch(1)
+            self._counters.addWidget(line)
+
+    def _refresh_recent(self) -> None:
+        kept = []
+        for line in self._history:
+            text = line.strip()
+            if not text or set(text) <= set("=#-"):
+                continue
+            kept.append(text)
+        kept = kept[-_RECENT_LINES:]
+        self._recent.setText("\n".join(line[:46] for line in kept))
+
+    # --- running ----------------------------------------------------------
+    def _core_paths_ok(self, page_key: str, source: str, target: str,
+                       move: bool) -> bool:
+        required = core_page(page_key).target_required or move
+        result = check_core_paths(source, target, target_required=required)
+        return self._show_path_problem(result, source, target)
+
+    def _show_path_problem(self, result, source: str, target: str) -> bool:
+        if result.problem is None:
+            return True
+        if result.problem == PathProblem.SOURCE_MISSING:
+            self._warn(i18n.t("gui.dialog.folder_missing.title"),
+                       i18n.t("gui.dialog.folder_missing.text"))
+        elif result.problem == PathProblem.SOURCE_INVALID:
+            self._error(i18n.t("gui.dialog.folder_not_found.title"),
+                        i18n.t("gui.dialog.folder_not_found.text",
+                               path=result.source or source))
+        elif result.problem == PathProblem.TARGET_MISSING:
+            self._warn(i18n.t("gui.dialog.target_missing.title"),
+                       i18n.t("gui.dialog.target_missing.text"))
+        elif result.problem == PathProblem.TARGET_IN_SOURCE:
+            self._warn(i18n.t("gui.dialog.target_in_source.title"),
+                       i18n.t("gui.dialog.target_in_source.text",
+                              source=pretty_path(source), target=pretty_path(target)))
+        else:
+            self._error(i18n.t("gui.dialog.target_invalid.title"),
+                        i18n.t("gui.dialog.target_invalid.text",
+                               path=result.target or target))
+        return False
+
+    def _warn(self, title: str, text: str) -> None:
+        QMessageBox.warning(self, title, text)
+
+    def _error(self, title: str, text: str) -> None:
+        QMessageBox.critical(self, title, text)
+
+    def _preview_allowed(self, page_key: str) -> bool:
+        if self._preview_ready(page_key):
+            return True
+        self._warn(i18n.t("gui.dialog.preview_stale.title"),
+                   i18n.t("gui.dialog.preview_stale.text"))
+        return False
+
+    def _confirm_write(self, page_key: str, target: str, pattern: str) -> bool:
+        plan = self._plans.get(page_key) or {}
+        files = fmt_number(plan.get("files", 0))
+        changes = fmt_number(plan.get("changes_total", 0))
+        if page_key == "tags":
+            text = i18n.t("gui.confirm.tags.text", changes=changes, files=files)
+        elif page_key == "rename":
+            text = i18n.t("gui.confirm.rename.text", files=files, pattern=pattern)
+        elif page_key == "sort":
+            text = i18n.t("gui.confirm.sort.text", files=files,
+                          mode=self._mode_text(page_key),
+                          target=pretty_path(target))
+        else:
+            text = i18n.t("gui.confirm.all.text", files=files,
+                          mode=self._mode_text(page_key),
+                          target=pretty_path(target))
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(i18n.t("gui.confirm." + page_key + ".title"))
+        box.setText(text)
+        box.setInformativeText(i18n.t("gui.confirm.note"))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok
+                               | QMessageBox.StandardButton.Cancel)
+        box.button(QMessageBox.StandardButton.Ok).setText(i18n.t("gui.confirm.ok"))
+        box.button(QMessageBox.StandardButton.Cancel).setText(i18n.t("gui.button.cancel"))
+        checkbox = None
+        if page_key in ("tags", "all"):
+            checkbox = QCheckBox(i18n.t("gui.confirm.backup"))
+            checkbox.setChecked(self._backup)
+            box.setCheckBox(checkbox)
+        confirmed = box.exec() == QMessageBox.StandardButton.Ok
+        if confirmed and checkbox is not None:
+            self._backup = checkbox.isChecked()
+            settings.save_backup(self._backup)
+        return confirmed
+
+    def _mode_text(self, page_key: str) -> str:
+        mode = self._pages[page_key].get("mode")
+        if mode is None:
+            return i18n.t("gui.mode.copy")
+        return (i18n.t("gui.mode.move") if mode.currentData() == "move"
+                else i18n.t("gui.mode.copy"))
+
+    def _run_core(self, page_key: str, execute: bool) -> None:
+        if self.runner.running:
+            return
+        page = core_page(page_key)
+        widgets = self._pages[page_key]
+        source = widgets["source"].text().strip()
+        target = widgets["target"].text().strip()
+        move = bool(page.show_mode and widgets["mode"].currentData() == "move")
+        if not self._core_paths_ok(page_key, source, target, move):
+            return
+        pattern = (widgets["pattern"].text().strip() or PATTERN_DEFAULT
+                   if page.show_pattern else "")
+        if execute and not self._preview_allowed(page_key):
+            return
+        if execute and not self._confirm_write(page_key, target, pattern):
+            return
+
+        source_option = next(option.name for option in page.options
+                             if option.path_role == "source_folder")
+        values = {source_option: source, "target": target or None, "apply": execute}
+        if page.show_mode:
+            values["move"] = move
+        if page.show_pattern:
+            values["pattern"] = pattern
+        if page_key in ("tags", "all"):
+            values.update(backup=self._backup, track_format=self._track_format)
+
+        description = self._job_name(page_key, execute)
+        location = target if page_key == "sort" else source
+        self._start(page_key, description, _COMMANDS[page_key],
+                    SimpleNamespace(**values), location, source, target)
+
+    # --- tools ------------------------------------------------------------
+    def _tools_key(self) -> str:
+        feature = self._tools_page.feature()
+        return feature.key if feature is not None else "export"
+
+    def _tools_writes(self) -> bool:
+        feature = self._tools_page.feature()
+        return bool(feature is not None and feature.writes)
+
+    def _run_tools(self, execute: bool) -> None:
+        """Start the selected tool; read-only runs go directly, writes ask first."""
+        if self.runner.running:
+            return
+        feature = self._tools_page.feature()
+        if feature is None:
+            return
+        values = self._tools_page.values()
+        if any(option.name == "apply" for option in feature.options):
+            values["apply"] = execute
+        if any(option.name == "backup" for option in feature.options):
+            values["backup"] = self._backup
+        if any(option.name == "confirm" for option in feature.options):
+            values["confirm"] = execute
+
+        location = ""
+        source = ""
+        target = ""
+        for option in feature.options:
+            if not option.path_role:
+                continue
+            value = str(values.get(option.name) or "").strip()
+            if option.path_role == "source_folder":
+                if (value or option.positional) and not self._folder_ok(value):
+                    return
+                if value:
+                    source = location = value
+            elif option.path_role == "input_file":
+                if not value or not Path(value).expanduser().is_file():
+                    self._error(i18n.t("gui.dialog.file_not_found.title"),
+                                i18n.t("gui.dialog.file_not_found.text", path=value))
+                    return
+                if not location:
+                    location = str(Path(value).expanduser().parent)
+            elif option.path_role == "output_folder":
+                target = value
+        if feature.output_outside_source and target:
+            result = check_core_paths(source, target, target_required=True)
+            if not self._show_path_problem(result, source, target):
+                return
+        if not location:
+            self._warn(i18n.t("gui.dialog.folder_missing.title"),
+                       i18n.t("gui.dialog.folder_missing.text"))
+            return
+
+        if feature.writes and execute:
+            if not self._preview_allowed("tools"):
+                return
+            if not self._confirm_tool_write(feature):
+                return
+
+        args = SimpleNamespace(**values)
+        last = config.current_paths().export_dir if feature.key == "export" else location
+        name = i18n.t("gui.job." + feature.key)
+        description = (i18n.t("gui.job.run" if execute else "gui.job.preview", name=name)
+                       if feature.writes else i18n.t("gui.job.run", name=name))
+        self._start("tools", description, feature.run, args, last, source, target)
+
+    def _folder_ok(self, folder: str) -> bool:
+        """A tool's source folder must exist; the dialog names the problem."""
+        if not folder:
+            return True
+        try:
+            if Path(folder).expanduser().is_dir():
+                return True
+        except (OSError, RuntimeError, ValueError):
+            pass
+        self._error(i18n.t("gui.dialog.folder_not_found.title"),
+                    i18n.t("gui.dialog.folder_not_found.text", path=folder))
+        return False
+
+    def _confirm_tool_write(self, feature) -> bool:
+        """Confirmation before a writing tool runs (duplicates never need a backup)."""
+        plan = self._plans.get("tools") or {}
+        files = fmt_number(plan.get("files", 0))
+        changes = fmt_number(plan.get("changes_total", 0))
+        if feature.key == "dedupe":
+            title = i18n.t("gui.confirm.dedupe.title")
+            text = i18n.t("gui.confirm.dedupe.text", files=files,
+                          folder=pretty_path(plan.get("source", "")))
+            backup = False
+        else:
+            title = i18n.t("gui.confirm.tools.title")
+            text = i18n.t("gui.confirm.tools.text", changes=changes, files=files)
+            backup = any(option.name == "backup" for option in feature.options)
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setInformativeText(i18n.t("gui.confirm.note"))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok
+                               | QMessageBox.StandardButton.Cancel)
+        box.button(QMessageBox.StandardButton.Ok).setText(i18n.t("gui.confirm.ok"))
+        box.button(QMessageBox.StandardButton.Cancel).setText(i18n.t("gui.button.cancel"))
+        checkbox = None
+        if backup:
+            checkbox = QCheckBox(i18n.t("gui.confirm.backup"))
+            checkbox.setChecked(self._backup)
+            box.setCheckBox(checkbox)
+        confirmed = box.exec() == QMessageBox.StandardButton.Ok
+        if confirmed and checkbox is not None:
+            self._backup = checkbox.isChecked()
+            settings.save_backup(self._backup)
+        return confirmed
+
+    def _run_restore(self, path: Path, keep_copies: bool) -> None:
+        """Undo the given journal - the dialog has confirmed everything."""
+        if self.runner.running:
+            return
+        settings.save_backup(self._backup)
+        self._start("restore", self._job_name("restore", True), cmd_restore,
+                    SimpleNamespace(journal=str(path), apply=True,
+                                    backup=self._backup, keep_copies=keep_copies),
+                    Path(path).parent, str(path), "")
+
+    def _job_name(self, page_key: str, execute: bool) -> str:
+        name = i18n.t("gui.job." + page_key)
+        return i18n.t("gui.job.run" if execute else "gui.job.preview", name=name)
+
+    def _start(self, page_key: str, description: str, function, args,
+               last_path: str, source: str, target: str) -> None:
+        self._job_page = page_key
+        self._plans[page_key] = preview.begin_plan(page_key, source, target)
+        known = page_key in self._pages or page_key == "tools"
+        self._job_signature = self._signature(page_key) if known else None
+        self._job_applied = bool(getattr(args, "apply", False))
+        self._set_buttons(False)
+        self.cancel_button.show()
+        self.progress.setRange(0, 0)
+        self.status_label.setText(i18n.t("gui.status.running"))
+        self._state_dot.set_colour(palette.colours(self._theme)["YELLOW"])
+        self._log_line("")
+        self._log_line(i18n.t("gui.log.job", description=description))
+        self._log_rules(i18n.t("gui.rules.prefix"))
+        self.runner.start(description, function, args, last_path)
+        self._render_preview(page_key)
+
+    def _set_buttons(self, enabled: bool) -> None:
+        pages = dict(self._pages)
+        pages["tools"] = self._tools_buttons
+        for page_key, widgets in pages.items():
+            preview_button = widgets.get("preview")
+            execute_button = widgets.get("execute")
+            if preview_button is not None:
+                preview_button.setEnabled(enabled)
+            if execute_button is not None:
+                execute_button.setEnabled(enabled and self._preview_ready(page_key))
+
+    def _set_progress(self, current: int, total: int, text: str) -> None:
+        self.progress.setRange(0, max(total, 1))
+        self.progress.setValue(current)
+        self.progress_label.setText(
+            i18n.t("gui.status.progress", current=current, total=total, text=text)
+            if text else "")
+
+    def _finish(self, rc: int) -> None:
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.progress_label.setText("")
+        self.cancel_button.hide()
+        preview.finish(self._plans, self._job_page, self._job_signature,
+                       self._job_applied, rc)
+        self._set_buttons(True)
+        self._refresh_preview_states()
+        colours = palette.colours(self._theme)
+        if rc == 0:
+            self._state_dot.set_colour(colours["GREEN"])
+            self.status_label.setText(i18n.t("gui.status.ready"))
+        elif rc == 130:
+            self._state_dot.set_colour(colours["YELLOW"])
+            self.status_label.setText(i18n.t("gui.status.cancelled"))
+        else:
+            self._state_dot.set_colour(colours["RED"])
+            self.status_label.setText(i18n.t("gui.status.failed", rc=rc))
+
+    # --- folder scan ------------------------------------------------------
+    def _refresh_folder_stats(self, page_key: str, manual: bool = True) -> None:
+        """Count files/albums/artists in the background and show the result."""
+        widgets = self._pages.get(page_key)
+        if widgets is None or self.runner.running or self.scanner.running:
+            return
+        folder = widgets["source"].text().strip()
+        if not folder or not Path(folder).expanduser().is_dir():
+            widgets["stats"].setText(i18n.t("gui.stats.unknown"))
+            return
+        if not manual and not config.MUTAGEN_AVAILABLE:
+            widgets["stats"].setText(i18n.t("gui.stats.press_refresh"))
+            return
+        self._scan_page = page_key
+        widgets["stats"].setText(i18n.t("gui.stats.scanning"))
+        self.status_label.setText(i18n.t("gui.status.scanning"))
+        self._state_dot.set_colour(palette.colours(self._theme)["YELLOW"])
+        self.scanner.start(folder)
+
+    def _absorb_scan_stats(self, kind: str, values: dict) -> None:
+        if kind != "scan":
+            return
+        widgets = self._pages.get(self._scan_page)
+        if widgets is None:
+            return
+        widgets["stats"].setText(i18n.t("gui.stats.summary",
+                                        files=fmt_number(values.get("files", 0)),
+                                        albums=fmt_number(values.get("albums", 0)),
+                                        artists=fmt_number(values.get("artists", 0))))
+
+    def _scan_finished(self, _rc: int) -> None:
+        self._scan_page = ""
+        if not self.runner.running:
+            self.status_label.setText(i18n.t("gui.status.ready"))
+            self._state_dot.set_colour(palette.colours(self._theme)["GREEN"])
+
+    # --- log --------------------------------------------------------------
+    def _log_line(self, line: str = "") -> None:
+        self._history.append(line)
+        if len(self._history) > 2000:
+            del self._history[:1000]
+        if not hasattr(self, "logbox"):
+            return
+        marker = line_marker(line)
+        cursor = self.logbox.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        fmt = QTextCharFormat()
+        colours = palette.colours(self._theme)
+        if marker == "err":
+            fmt.setForeground(QColor(colours["RED"]))
+        elif marker == "ok":
+            fmt.setForeground(QColor(colours["GREEN"]))
+        elif marker == "info":
+            fmt.setForeground(QColor(colours["ACCENT"]))
+        cursor.insertText(line + "\n", fmt)
+        self._log_lines += 1
+        if self._log_lines > _LOG_MAX_LINES:
+            self._log_lines -= _LOG_TRIM_LINES
+        self.logbox.verticalScrollBar().setValue(
+            self.logbox.verticalScrollBar().maximum())
+        self._refresh_recent()
+
+    def _clear_log(self) -> None:
+        self.logbox.clear()
+        self._history.clear()
+        self._log_lines = 0
+        self._refresh_recent()
+
+    def _show_log_view(self) -> None:
+        """Swap the result row for the full log."""
+        self._result_area.setVisible(False)
+        self._log_view.setVisible(True)
+        self.logbox.verticalScrollBar().setValue(
+            self.logbox.verticalScrollBar().maximum())
+
+    def _show_result_view(self) -> None:
+        """Swap the log back to the counters."""
+        self._log_view.setVisible(False)
+        self._result_area.setVisible(bool(self._last_result_kind))
+
+    def _log_rules(self, prefix: str) -> None:
+        warnings = rules.load_custom_rules()
+        for warning in warnings:
+            self._log_line(i18n.t("gui.log.rule_warning", text=warning))
+        summary = rules.rules_summary()
+        if summary or warnings:
+            self._log_line(i18n.t("gui.log.rules", prefix=prefix,
+                                  summary=summary or i18n.t("gui.log.no_rules"),
+                                  file=config.current_paths().rules_file.name))
+
+    # --- dialogs ----------------------------------------------------------
+    def _open_rules(self) -> None:
+        RulesDialog(self).exec()
+
+    def _open_settings(self) -> None:
+        dialog = SettingsDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        language = dialog.language.currentData()
+        if language != i18n.get_language():
+            settings.save_language(language)
+            i18n.set_language(language)
+            self._retranslate()
+        mode = dialog.theme.currentData()
+        settings.save_theme(mode)
+        self._apply_theme()
+        self._backup = dialog.backup.isChecked()
+        settings.save_backup(self._backup)
+        self._track_format = dialog.track_format.currentData()
+        settings.save_track_format(self._track_format)
+        settings.save_tool_values(dialog.tool_values())
+        self._refresh_preview_states()
+
+    def _open_restore(self) -> None:
+        if self.runner.running:
+            return
+        RestoreDialog(self).exec()
+
+    def _open_logs(self) -> None:
+        log_dir = config.current_paths().log_dir
+        if log_dir.is_dir():
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_dir)))
+
+    def _apply_theme(self) -> None:
+        self._theme = palette.resolve_theme()
+        theme.apply(self._app(), self._theme)
+        self._apply_button_icons()
+        self._refresh_preview_states()
+        if self._last_result_kind:
+            self._render_stats(self._last_result_kind, self._last_result_values)
+
+    def _retranslate(self) -> None:
+        self.setWindowTitle(i18n.t("gui.window.title"))
+        for index, key in enumerate(TAB_KEYS):
+            self.tabs.setItemText(index, i18n.t("gui.tab." + key))
+        self._tools_page.retranslate()
+        for page in CORE_PAGES:
+            widgets = self._pages[page.key]
+            widgets["title"].setText(i18n.t("gui.tab." + page.key))
+            widgets["source_label"].setText(i18n.t("gui.label.source_folder"))
+            widgets["source"].setPlaceholderText(i18n.t("gui.label.source_folder"))
+            widgets["target_label"].setText(i18n.t(widgets["target_key"]))
+            widgets["target"].setPlaceholderText(i18n.t(widgets["target_key"]))
+            widgets["source_change"].setText(i18n.t("gui.button.choose_folder"))
+            widgets["target_change"].setText(i18n.t("gui.button.choose_folder"))
+            widgets["refresh"].setText(i18n.t("gui.button.refresh"))
+            if "pattern_label" in widgets:
+                widgets["pattern_label"].setText(i18n.t("gui.label.pattern"))
+            if "mode_label" in widgets:
+                widgets["mode_label"].setText(i18n.t("gui.label.mode"))
+                widgets["mode"].setItemText(0, i18n.t("gui.mode.copy"))
+                widgets["mode"].setItemText(1, i18n.t("gui.mode.move"))
+            if "pattern_hint" in widgets:
+                widgets["pattern_hint"].setText(i18n.t("gui.hint.rename_placeholders"))
+        self._preview_table.setHorizontalHeaderLabels([
+            i18n.t("gui.preview.column.field"), i18n.t("gui.preview.column.old"), "",
+            i18n.t("gui.preview.column.new"), i18n.t("gui.preview.column.more")])
+        self._settings_button.setText(i18n.t("gui.button.settings"))
+        self._rules_button.setText(i18n.t("gui.button.custom_rules"))
+        self.cancel_button.setText(i18n.t("gui.button.cancel"))
+        self._undo_button.setText(i18n.t("gui.button.undo"))
+        self._logs_button.setText(i18n.t("gui.button.open_logs"))
+        self._details_button.setText(i18n.t("gui.button.details"))
+        self.status_label.setText(i18n.t("gui.status.ready"))
+        self._build_actions()
+        self._refresh_preview_states()
+
+    def _close_with_running_task(self, event) -> None:
+        """Save the folders and let a running task stop before closing."""
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+            self._save_folders()
+        if self.runner.running:
+            answer = QMessageBox.question(
+                self, i18n.t("gui.dialog.close.title"),
+                i18n.t("gui.dialog.close.text"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.runner.cancel()
+        event.accept()
+
+
+__all__ = ["MainWindow", "RestoreDialog", "SettingsDialog"]

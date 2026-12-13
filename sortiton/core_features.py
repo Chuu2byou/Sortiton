@@ -1,8 +1,8 @@
 """Shared descriptions of the four core operations for the CLI and GUI.
 
 This module knows the domain only: which options an operation takes and what
-role each path plays.  The GUI keeps its widget names in
-:mod:`sortiton.gui.core_pages`, so nothing here depends on Tk.
+role each path plays.  :mod:`sortiton.core_pages` adds the page details, so
+nothing here depends on a GUI toolkit.
 """
 
 from __future__ import annotations

@@ -7,16 +7,17 @@ name = "sortiton"
 # Keep in sync with sortiton/__init__.py::__version__ - tests/test_public_api.py::test_version
 # fails when they drift apart. It cannot be read from there: the entry script
 # sortiton.py sits next to the package, and setuptools would load that file.
-version = "1.0.1"
+version = "2.0.0"
 description = "Sort a music library: clean tags, rename files, tidy folders"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
 authors = [{ name = "Chuu2byou" }]
-keywords = ["music", "tags", "mp3", "flac", "ogg", "library", "sorter", "tkinter"]
+keywords = ["music", "tags", "mp3", "flac", "ogg", "library", "sorter", "qt"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: X11 Applications",
+    "Environment :: X11 Applications :: Qt",
     "Intended Audience :: End Users/Desktop",
     "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
@@ -26,9 +27,9 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Topic :: Multimedia :: Sound/Audio",
 ]
-# No hard dependency: without mutagen, ffprobe/ffmpeg do the work. Tkinter and
-# ffmpeg come from the distribution, they cannot be installed with pip.
-dependencies = []
+# PySide6 is the graphical interface.  mutagen is optional: without it,
+# ffprobe/ffmpeg do the tag work.  ffmpeg itself comes from the distribution.
+dependencies = ["PySide6>=6.8"]
 
 [project.optional-dependencies]
 mutagen = ["mutagen>=1.42"]
@@ -41,22 +42,24 @@ Releases = "https://github.com/Chuu2byou/Sortiton/releases"
 
 [project.scripts]
 sortiton = "sortiton.cli:main"
-sortiton-gui = "sortiton.gui.launch:main"
+sortiton-gui = "sortiton.gui_qt.launch:main"
+# Compatibility alias; both commands start the same Qt window.
+sortiton-qt = "sortiton.gui_qt.launch:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "gui: needs a display (runs under xvfb-run)",
     "external: needs ffmpeg/ffprobe/fpcalc",
     "slow: golden/export tests",
 ]
 
 [tool.setuptools]
-# Explicit: the entry scripts sortiton.py and sortiton_gui.py sit next to the
-# package and must not be installed as modules of the same name.
+# Explicit: the entry script sortiton.py sits next to the package and must not
+# be installed as a module of the same name.
 #
 # TODO: assets/icon.png lies outside the package, so a wheel install shows the
-# default Tk icon. The release builds do not care, they bundle the folder.
-packages = ["sortiton", "sortiton.gui", "sortiton.gui.mixins", "sortiton.features",
-            "sortiton.features.export", "sortiton.features.fixes",
-            "sortiton.features.dedupe", "sortiton.tasks"]
+# default window icon. The release builds do not care, they bundle the folder.
+packages = ["sortiton", "sortiton.gui_qt",
+            "sortiton.features", "sortiton.features.export",
+            "sortiton.features.fixes", "sortiton.features.dedupe",
+            "sortiton.tasks"]

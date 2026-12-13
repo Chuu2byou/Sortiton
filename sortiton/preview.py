@@ -1,4 +1,4 @@
-"""Tk-free signatures, aggregation and rendering of preview plans."""
+"""Toolkit-free signatures, aggregation and rendering of preview plans."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from ..output import FilePlanEvent, PlanEvent, TagPlanEvent
+from .output import FilePlanEvent, PlanEvent, TagPlanEvent
 
 PLAN_FIELDS = ("artist", "album_artist", "title", "album", "genre",
                "track", "disc", "year")
