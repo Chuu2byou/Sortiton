@@ -93,13 +93,17 @@ def _copy_tree(files: list[Path], root: Path, target: Path, apply: bool,
     mapping: dict[Path, Path] = {}
     if not files:
         return mapping, 0
+    used: set[str] = set()
+    for path in files:
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            relative = Path(path.name)
+        destination = free_target(target / relative, used)
+        mapping[path] = destination
+        if not apply:
+            message(f"  {path.name}  ->  {_target_name(target, destination)}")
     if not apply:
-        for path in files:
-            try:
-                relative = path.relative_to(root)
-            except ValueError:
-                relative = Path(path.name)
-            message(f"  {path.name}  ->  {_target_name(target, target / relative)}")
         return mapping, 0
 
     errors = 0
@@ -108,11 +112,7 @@ def _copy_tree(files: list[Path], root: Path, target: Path, apply: bool,
     def copy(path: Path) -> None:
         nonlocal errors
         cancel.check()
-        try:
-            relative = path.relative_to(root)
-        except ValueError:
-            relative = Path(path.name)
-        destination = free_target(target / relative, set())
+        destination = mapping[path]
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             cancel.check()

@@ -39,6 +39,7 @@ def cmd_rename(args: CmdArgs) -> int:
     total = len(files)
 
     copied = 0
+    copy_mapping: dict[Path, Path] = {}
     if target is not None:
         try:
             mapping, copy_errors = _copy_tree(files, root, target, bool(args.apply), cancel)
@@ -49,6 +50,7 @@ def cmd_rename(args: CmdArgs) -> int:
             message(i18n.t("task.copy.aborted"))
             return 2
         copied = len(mapping)
+        copy_mapping = mapping
         if args.apply:
             files = [mapping[path] for path in files if path in mapping]
             total = len(files)
@@ -71,6 +73,7 @@ def cmd_rename(args: CmdArgs) -> int:
     done = 0
     bad = set(unreadable)
     pipeline_state = getattr(args, "pipeline_state", None)
+    reverse_mapping = {copy: source for source, copy in copy_mapping.items()}
 
     try:
         for index, (path, tags) in enumerate(zip(files, tags_list), start=1):
@@ -81,12 +84,17 @@ def cmd_rename(args: CmdArgs) -> int:
             if pipeline_state is not None:
                 tags = pipeline_state["tags"].get(path, tags)
             base = build_name(tags, path.stem, args.pattern)
-            candidate = path.parent / f"{base}{path.suffix}"
+            source_path = reverse_mapping.get(path, path)
+            copy_base = copy_mapping.get(source_path)
+            name_parent = copy_base.parent if copy_base is not None else path.parent
+            candidate = name_parent / f"{base}{path.suffix}"
 
             final = candidate
             if str(candidate) != str(path):
-                final = free_target(candidate, used, ignore=path)
-            needs_rename = str(final) != str(path)
+                ignore = copy_base if copy_base is not None else path
+                final = free_target(candidate, used, ignore=ignore)
+            comparison_path = copy_base if copy_base is not None else path
+            needs_rename = str(final) != str(comparison_path)
             if needs_rename:
                 renamed += 1
             else:

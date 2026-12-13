@@ -123,6 +123,7 @@ def cmd_tags(args: CmdArgs) -> int:
     message()
 
     copied = 0
+    copy_mapping: dict[Path, Path] = {}
     if target is not None:
         try:
             mapping, copy_errors = _copy_tree(files, root, target, bool(args.apply), cancel)
@@ -133,6 +134,7 @@ def cmd_tags(args: CmdArgs) -> int:
             message(i18n.t("task.copy.aborted"))
             return 2
         copied = len(mapping)
+        copy_mapping = mapping
         if args.apply:
             files = [mapping[path] for path in files if path in mapping]
             total = len(files)
@@ -155,11 +157,14 @@ def cmd_tags(args: CmdArgs) -> int:
     diff_csv_path = (Path(str(getattr(args, "diff_csv", "") or "")).expanduser()
                      if getattr(args, "diff_csv", None) else None)
     diff_groups: dict[str, dict[tuple[str, str], list[Path]]] = {}
+    reverse_mapping = {copy: source for source, copy in copy_mapping.items()}
     try:
         for path, tags in zip(files, tags_list):
             cancel.check()
             if path in bad:
                 continue
+            source_path = reverse_mapping.get(path, path)
+            display_path = copy_mapping.get(source_path, source_path)
             new = {
                 "artist":       clean_artist(tags["artist"], custom),
                 "album_artist": clean_artist(tags["album_artist"], custom),
@@ -175,17 +180,17 @@ def cmd_tags(args: CmdArgs) -> int:
                 pipeline_state["paths"].setdefault(path, path)
             diff = {k: v for k, v in new.items() if v != tags.get(k, "")}
             if diff:
-                report_plan("tags", path=path,
+                report_plan("tags", path=display_path,
                             changes={key: (tags.get(key, ""), value)
                                      for key, value in diff.items()},
-                            source=str(path), target="")
+                            source=str(source_path), target=str(display_path))
             if not diff:
                 continue
 
             if diff_mode or diff_csv_path is not None:
                 for key, value in diff.items():
                     group = diff_groups.setdefault(key, {})
-                    group.setdefault((tags.get(key, ""), value), []).append(path)
+                    group.setdefault((tags.get(key, ""), value), []).append(display_path)
 
             plan.append((path, tags, diff))
             if not diff_mode:

@@ -306,6 +306,34 @@ def test_tags_apply_track_format() -> None:
                   written[0].get("disc") == expected[1], str(written))
 
 
+def test_tags_preview_with_target_uses_copy_destination() -> None:
+    """Tag preview reports the copy destination instead of the source path."""
+    from sortiton import output as out, tasks
+    from sortiton.tasks import tags as tag_tasks
+
+    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
+        source = Path(src)
+        target = Path(dst)
+        track = source / "track.mp3"
+        track.write_bytes(b"audio")
+        tags = {"artist": "Artist ", "album_artist": "", "album": "Album",
+                "title": "Track", "genre": "", "track": "", "disc": "", "year": ""}
+        plans = []
+        args = SimpleNamespace(folder=str(source), target=str(target),
+                               apply=False, backup=False)
+        context = out.RunContext(
+            plan_sink=lambda event: plans.append((event.kind, event.data)))
+
+        with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]):
+            rc = context.execute(lambda: tasks.cmd_tags(args)).returncode
+
+        tag_plan = next(data for kind, data in plans if kind == "tags")
+        check("tag preview succeeds", rc == 0, str(rc))
+        check("tag preview uses target destination",
+              Path(tag_plan["target"]) == target / "track.mp3")
+        check("source tags stay untouched", track.read_bytes() == b"audio")
+
+
 def test_tags_with_target_cleans_only_the_copy() -> None:
     """With a target the folder is copied there and only the copies are cleaned."""
     from sortiton import tasks
@@ -379,6 +407,87 @@ def test_tags_target_never_overwrites_an_existing_copy() -> None:
         check("the old copy is preserved", existing.read_bytes() == b"older-copy")
         check("the new copy gets a free name",
               (Path(dst) / "track (2).mp3").read_bytes() == b"audio-data")
+
+
+def test_copy_preview_plans_free_target_paths() -> None:
+    """Preview copy mappings use the same collisions as execution."""
+    from sortiton.tasks.common import _copy_tree
+    from sortiton.cancel import NO_CANCEL
+
+    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
+        source = Path(src)
+        target = Path(dst)
+        first = source / "track.mp3"
+        second = source / "Sub" / "track.mp3"
+        second.parent.mkdir()
+        first.write_bytes(b"one")
+        second.write_bytes(b"two")
+        (target / "track.mp3").write_bytes(b"old")
+
+        mapping, errors = _copy_tree([first, second], source, target,
+                                     False, NO_CANCEL)
+
+        check("preview has no copy errors", errors == 0)
+        check("existing target stays untouched",
+              (target / "track.mp3").read_bytes() == b"old")
+        check("the first copy gets a free name",
+              mapping[first] == target / "track (2).mp3")
+        check("the second copy keeps folder structure",
+              mapping[second] == target / "Sub" / "track.mp3")
+
+
+def test_rename_preview_with_target_does_not_report_unchanged_copy() -> None:
+    """An already matching copied name is not reported as a rename."""
+    from sortiton import output as out, tasks
+    from sortiton.tasks import rename
+
+    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
+        source = Path(src)
+        target = Path(dst)
+        track = source / "Artist - Song.mp3"
+        track.write_bytes(b"audio")
+        tags = {"artist": "Artist", "album_artist": "", "album": "Album",
+                "title": "Song", "genre": "", "track": "", "disc": "", "year": ""}
+        plans = []
+        args = SimpleNamespace(folder=str(source), target=str(target),
+                               pattern="%artist% - %title%", apply=False)
+        context = out.RunContext(
+            plan_sink=lambda event: plans.append((event.kind, event.data)))
+
+        with mock.patch.object(rename, "probe_many", return_value=[dict(tags)]):
+            rc = context.execute(lambda: tasks.cmd_rename(args)).returncode
+
+        check("unchanged rename preview succeeds", rc == 0, str(rc))
+        check("no rename plan is emitted",
+              not [event for event in plans if event[0] == "rename"], str(plans))
+
+
+def test_rename_preview_with_target_uses_copy_destination() -> None:
+    """Rename preview reports the planned copy destination, not the source."""
+    from sortiton import output as out, tasks
+    from sortiton.tasks import rename
+
+    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
+        source = Path(src)
+        target = Path(dst)
+        old = source / "old.mp3"
+        old.write_bytes(b"audio")
+        tags = {"artist": "Artist", "album_artist": "", "album": "Album",
+                "title": "Song", "genre": "", "track": "", "disc": "", "year": ""}
+        plans = []
+        args = SimpleNamespace(folder=str(source), target=str(target),
+                               pattern="%artist% - %title%", apply=False)
+        context = out.RunContext(
+            plan_sink=lambda event: plans.append((event.kind, event.data)))
+
+        with mock.patch.object(rename, "probe_many", return_value=[dict(tags)]):
+            rc = context.execute(lambda: tasks.cmd_rename(args)).returncode
+
+        rename_plan = next(data for kind, data in plans if kind == "rename")
+        check("rename preview succeeds", rc == 0, str(rc))
+        check("rename preview uses target destination",
+              Path(rename_plan["target"]) == target / "Artist - Song.mp3")
+        check("source remains unchanged", old.exists())
 
 
 def test_rename_with_target_renames_only_the_copy() -> None:
