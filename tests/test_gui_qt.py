@@ -7,6 +7,7 @@ installed.
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +16,7 @@ os.environ.setdefault("SORTITON_NO_WINDOW_STATE", "1")
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from sortiton import palette  # noqa: E402
@@ -48,7 +50,6 @@ def run_and_wait(qt_app, window, page: str, execute: bool = False) -> None:
     assert window.runner._thread is not None
     window.runner._thread.join(timeout=30)
     qt_app.processEvents()
-    window._finish(0)
     qt_app.processEvents()
 
 
@@ -123,6 +124,22 @@ def test_button_icons_leave_room_before_the_label(qt_app, window) -> None:
     """The button icon box includes a gap so labels do not touch the mark."""
     size = window._settings_button.iconSize()
     assert size.width() > size.height()
+
+
+def test_preview_table_caps_long_content(qt_app, window) -> None:
+    """Long preview values do not expand the table or window."""
+    long_text = "very-long-song-name-" * 40
+    rows = [("gui.field.title", long_text, long_text, "", (), 1)
+            for _index in range(100)]
+    before = window.size()
+    window._fill_preview_table(rows)
+    qt_app.processEvents()
+
+    assert window._preview_table.height() <= window._preview_table.maximumHeight()
+    area = qt_app.primaryScreen().availableGeometry()
+    assert window.width() <= area.width()
+    assert window.height() <= area.height()
+    assert window.height() <= before.height()
 
 
 def test_preview_fills_table_and_enables_write(qt_app, window, tmp_path) -> None:
@@ -268,6 +285,94 @@ def test_switching_tool_invalidates_its_preview(qt_app, window, tmp_path) -> Non
     window._tools_page.set_feature("fixes")
     qt_app.processEvents()
     assert not window._tools_buttons["execute"].isEnabled()
+
+
+def test_external_csv_change_invalidates_tool_preview(qt_app, window, tmp_path) -> None:
+    """Changing an input CSV outside the form makes the preview stale."""
+    window._show_page("tools")
+    window._tools_page.set_feature("fixes")
+    csv_path = tmp_path / "fixes.csv"
+    csv_path.write_text("track.mp3;artist;Old;New\n", encoding="utf-8")
+
+    fields = window._tools_page._fields["fixes"]
+    fields["file"].write(str(csv_path))
+    qt_app.processEvents()
+    before = window._signature("tools")
+
+    csv_path.write_text("track.mp3;artist;Changed;New\n", encoding="utf-8")
+    after = window._signature("tools")
+    assert before != after
+
+
+def test_replaced_audio_with_same_size_and_mtime_invalidates_preview(
+        qt_app, window, tmp_path) -> None:
+    """Replacing an external audio file is detected despite the same basic stat."""
+    source = tmp_path / "music"
+    source.mkdir()
+    track = source / "track.mp3"
+    track.write_bytes(b"old")
+    timestamp = track.stat().st_mtime_ns
+
+    window._pages["tags"]["source"].setText(str(source))
+    qt_app.processEvents()
+    before = window._signature("tags")
+
+    replacement = tmp_path / "replacement.mp3"
+    replacement.write_bytes(b"new")
+    os.utime(replacement, ns=(timestamp, timestamp))
+    os.replace(replacement, track)
+    os.utime(track, ns=(timestamp, timestamp))
+    after = window._signature("tags")
+
+    assert before != after
+
+
+def test_progress_label_does_not_move_layout(qt_app, window) -> None:
+    """A long filename is elided without changing footer widget geometry."""
+    window.progress.show()
+    window.progress_label.show()
+    window._set_status("running...", "running")
+    window._set_progress(1, 1973, "short.mp3")
+    qt_app.processEvents()
+    assert window.status_label.alignment() & Qt.AlignmentFlag.AlignLeft
+    progress_geometry = window.progress.geometry()
+    status_geometry = window.status_label.geometry()
+
+    window._set_progress(339, 1973, "Creepy Nuts - " + ("A very long song title " * 20) + ".mp3")
+    qt_app.processEvents()
+
+    assert window.progress.geometry() == progress_geometry
+    assert window.status_label.geometry() == status_geometry
+    assert window.progress_label.width() == window.progress_label.maximumWidth()
+
+    window._finish(0)
+    assert window.progress_label.toolTip() == ""
+    assert not window.progress.isVisible()
+    assert not window.progress_label.isVisible()
+    assert window.status_label.toolTip() == window.status_label.text()
+
+    window.resize(540, 800)
+    qt_app.processEvents()
+    assert window.status_label.width() <= theme.px(70)
+
+    area = qt_app.primaryScreen().availableGeometry()
+    window.move(area.right() - 10, area.top())
+    qt_app.processEvents()
+    frame = window.frameGeometry()
+    assert frame.left() >= area.left()
+    assert frame.right() <= area.right()
+
+
+def test_runner_wait_stops_after_worker_finishes(qt_app, window, tmp_path) -> None:
+    """The runner exposes a bounded join for window shutdown."""
+    from sortiton.gui_qt.runner import TaskRunner
+
+    runner = TaskRunner(window)
+    args = SimpleNamespace()
+    started = runner.start("test", lambda _args: 0, args, tmp_path)
+    assert started
+    assert runner.wait(5.0)
+    runner.deleteLater()
 
 
 def test_settings_dialog_edits_fine_tuning(qt_app, window) -> None:

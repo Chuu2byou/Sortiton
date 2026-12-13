@@ -13,6 +13,7 @@ the window only wires it to Qt widgets.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,6 +53,7 @@ STATE_VARIABLE = "SORTITON_NO_WINDOW_STATE"
 _LOG_MAX_LINES = 5000
 _LOG_TRIM_LINES = 1000
 _RECENT_LINES = 3
+_PREVIEW_TABLE_MAX_HEIGHT = 260
 
 
 class SettingsDialog(QDialog):
@@ -313,6 +315,8 @@ class MainWindow(QMainWindow):
         self._job_page = ""
         self._job_signature: tuple | None = None
         self._job_applied = False
+        self._status_state = "ready"
+        self._status_rc = 0
         self._log_lines = 0
         self._history: list[str] = []
         self._backup = settings.resolve_backup()
@@ -322,6 +326,7 @@ class MainWindow(QMainWindow):
         self._last_result_values: dict = {}
         self._last_export: Path | None = None
         self._scan_page = ""
+        self._active_scan_id = 0
         self._switching = False
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -448,13 +453,19 @@ class MainWindow(QMainWindow):
         self._preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._preview_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         self._preview_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._preview_table.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._preview_table.setMaximumHeight(theme.px(_PREVIEW_TABLE_MAX_HEIGHT))
+        self._preview_table.setWordWrap(False)
         header = self._preview_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(0, theme.px(140))
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
         header.resizeSection(2, theme.px(24))
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(4, theme.px(100))
         layout.addWidget(self._preview_table, 1)
 
         layout.addStretch(1)
@@ -545,7 +556,7 @@ class MainWindow(QMainWindow):
     def _build_footer(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setContentsMargins(0, theme.px(8), 0, theme.px(4))
-        row.setSpacing(theme.px(10))
+        row.setSpacing(theme.px(icons.GAP))
 
         self._settings_button = QPushButton(i18n.t("gui.button.settings"))
         self._settings_button.clicked.connect(self._open_settings)
@@ -559,22 +570,39 @@ class MainWindow(QMainWindow):
 
         row.addStretch(1)
 
-        self._state_dot = StatusDot()
-        row.addWidget(self._state_dot)
-
-        self.status_label = QLabel(i18n.t("gui.status.ready"))
+        status_text = i18n.t("gui.status.ready")
+        self.status_label = QLabel(status_text)
         self.status_label.setObjectName("Status")
-        row.addWidget(self.status_label)
+        self.status_label.setToolTip(status_text)
+        status_width = self.status_label.fontMetrics().horizontalAdvance(status_text)
+        self.status_label.setFixedWidth(status_width)
+        self.status_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        status_row = QWidget()
+        status_layout = QHBoxLayout(status_row)
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.setSpacing(theme.px(icons.GAP))
+        self._state_dot = StatusDot()
+        self._state_dot.set_colour(palette.colours(self._theme)["GREEN"])
+        status_layout.addWidget(self._state_dot)
+        status_layout.addWidget(self.status_label)
+        row.addWidget(status_row)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
         self.progress.setFixedWidth(theme.px(220))
+        self.progress.hide()
         row.addWidget(self.progress)
 
         self.progress_label = QLabel("")
         self.progress_label.setObjectName("Faint")
+        self.progress_label.setFixedWidth(theme.px(320))
+        self.progress_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.progress_label.hide()
         row.addWidget(self.progress_label)
 
         self.cancel_button = QPushButton(i18n.t("gui.button.cancel"))
@@ -582,6 +610,7 @@ class MainWindow(QMainWindow):
         self.cancel_button.hide()
         row.addWidget(self.cancel_button)
 
+        row.addSpacing(theme.px(16))
         self._undo_button = QPushButton(i18n.t("gui.button.undo"))
         self._undo_button.clicked.connect(self._open_restore)
         row.addWidget(self._undo_button)
@@ -631,10 +660,48 @@ class MainWindow(QMainWindow):
     def _restore_geometry(self) -> None:
         """Reopen at the size and place of the last session."""
         if os.environ.get(STATE_VARIABLE):
+            self._limit_window_to_screen()
             return
         geometry = self._settings_store().value("window/geometry")
         if geometry is not None:
             self.restoreGeometry(geometry)
+        self._limit_window_to_screen()
+
+    def _limit_window_to_screen(self) -> None:
+        """Never let preview contents enlarge the window beyond the desktop."""
+        app = self._app()
+        screen = self.screen()
+        if screen is None and app is not None:
+            screen = app.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        frame_width = max(0, self.frameGeometry().width() - self.geometry().width())
+        frame_height = max(0, self.frameGeometry().height() - self.geometry().height())
+        content_width = max(1, area.width() - frame_width)
+        content_height = max(1, area.height() - frame_height)
+        self.setMinimumSize(1, 1)
+        self.setMaximumSize(content_width, content_height)
+        if self.width() > content_width or self.height() > content_height:
+            self.resize(min(self.width(), content_width),
+                        min(self.height(), content_height))
+        self._update_footer_widths()
+        if getattr(self, "_limiting_window_position", False):
+            return
+        self._limiting_window_position = True
+        try:
+            frame = self.frameGeometry()
+            frame_left = max(area.left(),
+                             min(frame.left(),
+                                 area.right() - frame.width() + 1))
+            frame_top = max(area.top(),
+                            min(frame.top(),
+                                area.bottom() - frame.height() + 1))
+            if frame.left() != frame_left or frame.top() != frame_top:
+                self.move(self.pos().x() + frame_left - frame.left(),
+                          self.pos().y() + frame_top - frame.top())
+        finally:
+            self._limiting_window_position = False
 
     def _save_geometry(self) -> None:
         """Remember the window frame for the next start."""
@@ -645,6 +712,15 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         self._save_geometry()
         self._close_with_running_task(event)
+
+    def moveEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().moveEvent(event)
+        self._limit_window_to_screen()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().resizeEvent(event)
+        if hasattr(self, "status_label"):
+            self._update_footer_widths()
 
     # --- pages ------------------------------------------------------------
     def _build_pages(self) -> None:
@@ -957,11 +1033,71 @@ class MainWindow(QMainWindow):
         except OSError:
             return "-"
 
+    def _file_fingerprint(self, path: str) -> str:
+        """Hash an external input file so stale previews become invalid."""
+        if not path:
+            return "-"
+        candidate = Path(path).expanduser()
+        try:
+            digest = hashlib.sha256()
+            with candidate.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            stat = candidate.stat()
+            return f"{stat.st_mtime_ns}:{stat.st_size}:{digest.hexdigest()}"
+        except OSError:
+            return "-"
+
+    def _folder_fingerprint(self, folder: str) -> str:
+        """Track audio files so changes outside the Qt fields invalidate previews."""
+        if not folder:
+            return "-"
+        root = Path(folder).expanduser()
+        if not root.is_dir():
+            return "-"
+        digest = hashlib.sha256()
+        try:
+            for current, subfolders, names in os.walk(root):
+                subfolders[:] = sorted(
+                    (name for name in subfolders if not name.startswith(".")),
+                    key=str.casefold)
+                for name in sorted(names, key=str.casefold):
+                    if name.startswith("."):
+                        continue
+                    path = Path(current) / name
+                    if path.suffix.lower() not in config.AUDIO_EXTENSIONS:
+                        continue
+                    try:
+                        stat = path.stat()
+                        digest.update(str(path.relative_to(root)).encode("utf-8"))
+                        digest.update(str(stat.st_mtime_ns).encode("ascii"))
+                        digest.update(str(stat.st_size).encode("ascii"))
+                        digest.update(str(stat.st_ctime_ns).encode("ascii"))
+                        digest.update(str(stat.st_ino).encode("ascii"))
+                    except OSError:
+                        continue
+            return digest.hexdigest()
+        except OSError:
+            return "-"
+
     def _signature(self, page_key: str) -> tuple:
         rules_id = (self._rules_fingerprint(), rules.rules_status()["custom_total"])
         if page_key == "tools":
-            return preview.signature("tools", self._tools_page.signature_values(),
-                                     rules_id)
+            feature = self._tools_page.feature()
+            external_ids: list[str] = []
+            if feature is not None:
+                values = self._tools_page.values()
+                for option in feature.options:
+                    if option.path_role == "input_file":
+                        external_ids.append(
+                            self._file_fingerprint(str(values.get(option.name) or "")))
+                    elif option.path_role == "source_folder":
+                        external_ids.append(
+                            self._folder_fingerprint(str(values.get(option.name) or "")))
+            form_values = self._tools_page.signature_values() + (tuple(external_ids),)
+            return preview.signature(
+                "tools", form_values,
+                rules_id)
         page = core_page(page_key)
         widgets = self._pages[page_key]
         values = [widgets["source"].text(), widgets["target"].text()]
@@ -971,7 +1107,10 @@ class MainWindow(QMainWindow):
             values.append(widgets["pattern"].text())
         if any(option.name == "track_format" for option in page.options):
             values.append(self._track_format)
-        return preview.signature(page_key, tuple(values), rules_id)
+        external_id = ("external",
+                       self._folder_fingerprint(widgets["source"].text()),
+                       self._folder_fingerprint(widgets["target"].text()))
+        return preview.signature(page_key, tuple(values), rules_id + (external_id,))
 
     def _preview_ready(self, page_key: str) -> bool:
         plan = self._plans.get(page_key)
@@ -1388,8 +1527,11 @@ class MainWindow(QMainWindow):
         self._job_applied = bool(getattr(args, "apply", False))
         self._set_buttons(False)
         self.cancel_button.show()
+        self.progress.show()
+        self.progress_label.show()
         self.progress.setRange(0, 0)
-        self.status_label.setText(i18n.t("gui.status.running"))
+        self._update_footer_widths()
+        self._set_status(i18n.t("gui.status.running"), "running")
         self._state_dot.set_colour(palette.colours(self._theme)["YELLOW"])
         self._log_line("")
         self._log_line(i18n.t("gui.log.job", description=description))
@@ -1408,17 +1550,81 @@ class MainWindow(QMainWindow):
             if execute_button is not None:
                 execute_button.setEnabled(enabled and self._preview_ready(page_key))
 
+    def _update_footer_widths(self) -> None:
+        """Keep footer controls stable and usable at every window width."""
+        if not self.progress.isVisible():
+            status_full = self.status_label.toolTip()
+            if status_full:
+                natural = self.status_label.fontMetrics().horizontalAdvance(status_full)
+                self.status_label.setFixedWidth(natural)
+                self.status_label.setText(status_full)
+            return
+        width = self.width()
+        if width >= theme.px(1000):
+            status_width, progress_width, label_width = 70, 220, 320
+        elif width >= theme.px(800):
+            status_width, progress_width, label_width = 60, 180, 240
+        elif width >= theme.px(600):
+            status_width, progress_width, label_width = 55, 150, 160
+        else:
+            status_width, progress_width, label_width = 48, 120, 80
+        self.status_label.setFixedWidth(theme.px(status_width))
+        self.progress.setFixedWidth(theme.px(progress_width))
+        self.progress_label.setFixedWidth(theme.px(label_width))
+
+        status_full = self.status_label.toolTip()
+        if status_full:
+            available = max(1, self.status_label.width() - theme.px(8))
+            self.status_label.setText(self.status_label.fontMetrics().elidedText(
+                status_full, Qt.TextElideMode.ElideRight, available))
+
+        progress_full = self.progress_label.toolTip()
+        if progress_full:
+            available = max(1, self.progress_label.width() - theme.px(8))
+            self.progress_label.setText(
+                self.progress_label.fontMetrics().elidedText(
+                    progress_full, Qt.TextElideMode.ElideMiddle, available))
+
+    def _set_status(self, text: str, state: str | None = None) -> None:
+        """Show a full status in a tooltip while eliding the visible value."""
+        if state is not None:
+            self._status_state = state
+        if self.progress.isVisible():
+            self.status_label.setAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        else:
+            self.status_label.setAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.status_label.setToolTip(text)
+        if not self.progress.isVisible():
+            natural = self.status_label.fontMetrics().horizontalAdvance(text)
+            self.status_label.setFixedWidth(natural)
+            self.status_label.setText(text)
+            return
+        available = max(1, self.status_label.width() - theme.px(8))
+        elided = self.status_label.fontMetrics().elidedText(
+            text, Qt.TextElideMode.ElideRight, available)
+        self.status_label.setText(elided)
+
     def _set_progress(self, current: int, total: int, text: str) -> None:
         self.progress.setRange(0, max(total, 1))
         self.progress.setValue(current)
-        self.progress_label.setText(
+        full_text = (
             i18n.t("gui.status.progress", current=current, total=total, text=text)
             if text else "")
+        self.progress_label.setToolTip(full_text)
+        available = max(1, self.progress_label.width() - theme.px(8))
+        elided = self.progress_label.fontMetrics().elidedText(
+            full_text, Qt.TextElideMode.ElideMiddle, available)
+        self.progress_label.setText(elided)
 
     def _finish(self, rc: int) -> None:
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
+        self.progress.hide()
         self.progress_label.setText("")
+        self.progress_label.setToolTip("")
+        self.progress_label.hide()
         self.cancel_button.hide()
         preview.finish(self._plans, self._job_page, self._job_signature,
                        self._job_applied, rc)
@@ -1427,13 +1633,18 @@ class MainWindow(QMainWindow):
         colours = palette.colours(self._theme)
         if rc == 0:
             self._state_dot.set_colour(colours["GREEN"])
-            self.status_label.setText(i18n.t("gui.status.ready"))
+            if self.scanner.running:
+                self._state_dot.set_colour(colours["YELLOW"])
+                self._set_status(i18n.t("gui.status.scanning"), "scanning")
+            else:
+                self._set_status(i18n.t("gui.status.ready"), "ready")
         elif rc == 130:
             self._state_dot.set_colour(colours["YELLOW"])
-            self.status_label.setText(i18n.t("gui.status.cancelled"))
+            self._set_status(i18n.t("gui.status.cancelled"), "cancelled")
         else:
             self._state_dot.set_colour(colours["RED"])
-            self.status_label.setText(i18n.t("gui.status.failed", rc=rc))
+            self._status_rc = rc
+            self._set_status(i18n.t("gui.status.failed", rc=rc), "failed")
 
     # --- folder scan ------------------------------------------------------
     def _refresh_folder_stats(self, page_key: str, manual: bool = True) -> None:
@@ -1450,9 +1661,12 @@ class MainWindow(QMainWindow):
             return
         self._scan_page = page_key
         widgets["stats"].setText(i18n.t("gui.stats.scanning"))
-        self.status_label.setText(i18n.t("gui.status.scanning"))
+        self.progress.hide()
+        self.progress_label.hide()
+        self._set_status(i18n.t("gui.status.scanning"), "scanning")
         self._state_dot.set_colour(palette.colours(self._theme)["YELLOW"])
-        self.scanner.start(folder)
+        if self.scanner.start(folder):
+            self._active_scan_id = self.scanner.scan_id
 
     def _absorb_scan_stats(self, kind: str, values: dict) -> None:
         if kind != "scan":
@@ -1465,11 +1679,28 @@ class MainWindow(QMainWindow):
                                         albums=fmt_number(values.get("albums", 0)),
                                         artists=fmt_number(values.get("artists", 0))))
 
-    def _scan_finished(self, _rc: int) -> None:
+    def _scan_finished(self, scan_id: int, rc: int | None = None) -> None:
+        if rc is None:
+            rc = scan_id
+        elif scan_id != self._active_scan_id:
+            return
+        self._active_scan_id = 0
         self._scan_page = ""
         if not self.runner.running:
-            self.status_label.setText(i18n.t("gui.status.ready"))
-            self._state_dot.set_colour(palette.colours(self._theme)["GREEN"])
+            self.progress.hide()
+            self.progress_label.hide()
+            if self._status_state in ("cancelled", "failed"):
+                return
+            if rc == 130:
+                self._set_status(i18n.t("gui.status.cancelled"), "cancelled")
+                self._state_dot.set_colour(palette.colours(self._theme)["YELLOW"])
+            elif rc not in (0,):
+                self._status_rc = rc
+                self._set_status(i18n.t("gui.status.failed", rc=rc), "failed")
+                self._state_dot.set_colour(palette.colours(self._theme)["RED"])
+            else:
+                self._set_status(i18n.t("gui.status.ready"), "ready")
+                self._state_dot.set_colour(palette.colours(self._theme)["GREEN"])
 
     # --- log --------------------------------------------------------------
     def _log_line(self, line: str = "") -> None:
@@ -1600,7 +1831,21 @@ class MainWindow(QMainWindow):
         self._undo_button.setText(i18n.t("gui.button.undo"))
         self._logs_button.setText(i18n.t("gui.button.open_logs"))
         self._details_button.setText(i18n.t("gui.button.details"))
-        self.status_label.setText(i18n.t("gui.status.ready"))
+        if self.runner.running or self._status_state == "running":
+            self._set_status(i18n.t("gui.status.running"), "running")
+            self._state_dot.set_colour(palette.colours(self._theme)["YELLOW"])
+        elif self.scanner.running or self._status_state == "scanning":
+            self._set_status(i18n.t("gui.status.scanning"), "scanning")
+            self._state_dot.set_colour(palette.colours(self._theme)["YELLOW"])
+        elif self._status_state == "cancelled":
+            self._set_status(i18n.t("gui.status.cancelled"), "cancelled")
+            self._state_dot.set_colour(palette.colours(self._theme)["YELLOW"])
+        elif self._status_state == "failed":
+            self._set_status(i18n.t("gui.status.failed", rc=self._status_rc), "failed")
+            self._state_dot.set_colour(palette.colours(self._theme)["RED"])
+        else:
+            self._set_status(i18n.t("gui.status.ready"), "ready")
+            self._state_dot.set_colour(palette.colours(self._theme)["GREEN"])
         self._build_actions()
         self._refresh_preview_states()
 
@@ -1619,6 +1864,14 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.runner.cancel()
+            if not self.runner.wait(5.0):
+                event.ignore()
+                return
+        if self.scanner.running:
+            self.scanner.cancel()
+            if not self.scanner.wait(5.0):
+                event.ignore()
+                return
         event.accept()
 
 

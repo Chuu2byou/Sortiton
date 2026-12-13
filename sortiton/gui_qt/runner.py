@@ -87,17 +87,27 @@ class TaskRunner(QObject):
         if self.cancel_token is not None:
             self.cancel_token.cancel()
 
+    def wait(self, timeout: float) -> bool:
+        """Wait for the worker to finish; return True once it has stopped."""
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+            return not thread.is_alive()
+        return not self.running
+
 
 class ScanRunner(QObject):
     """Count files, albums and artists of a folder without touching the log."""
 
     stats = Signal(str, object)
-    finished = Signal(int)
+    finished = Signal(int, int)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.running = False
         self.cancel_token: CancelToken | None = None
+        self._thread: threading.Thread | None = None
+        self.scan_id = 0
 
     def start(self, folder: str) -> bool:
         """Start the scan; returns False while another scan is active."""
@@ -106,6 +116,8 @@ class ScanRunner(QObject):
         self.running = True
         self.cancel_token = CancelToken()
         token = self.cancel_token
+        self.scan_id += 1
+        scan_id = self.scan_id
 
         context = output.RunContext(
             stats_sink=lambda kind, values: self.stats.emit(kind, values),
@@ -124,15 +136,24 @@ class ScanRunner(QObject):
 
             report = context.execute(scan)
             self.running = False
-            self.finished.emit(report.returncode)
+            self.finished.emit(scan_id, report.returncode)
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._thread = threading.Thread(target=worker, daemon=True)
+        self._thread.start()
         return True
 
     def cancel(self) -> None:
         """Stop the scan at its next check point."""
         if self.cancel_token is not None:
             self.cancel_token.cancel()
+
+    def wait(self, timeout: float) -> bool:
+        """Wait for the folder scan to finish."""
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+            return not thread.is_alive()
+        return not self.running
 
 
 __all__ = ["ScanRunner", "TaskRunner"]
