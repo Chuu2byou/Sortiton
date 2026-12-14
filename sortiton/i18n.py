@@ -582,7 +582,8 @@ vocaloid = Vocaloid
                      "into “Custom Rules”, top right. Files are never moved or sorted. "
                      "With a target the folder is copied there and only the copies are "
                      "cleaned; the source keeps its tags."),
-    "gui.hint.rename_placeholders": "Placeholders: %artist%  %albumartist%  %album%  %title%",
+    "gui.hint.rename_placeholders": ("Placeholders: %artist%  %albumartist%  %album%  %title%"
+                                     "  %track%  %disc%  %year%"),
     "gui.hint.sort": ("Target: artist/album/file – without an album tag only artist/file. "
                       "A taken name gets “ (2)”, “ (3)” …"),
     "gui.hint.all": "One run: clean tags → rename files → sort into the library.",
@@ -893,6 +894,28 @@ vocaloid = Vocaloid
     "gui.confirm.restore.text": ("{changes} changes of this run are undone. "
                                   "Deleted copies do not come back."),
     "gui.confirm.keep_copies": "Keep the copies of a copy run",
+    "gui.preview.column.step": "Step",
+    "gui.preview.column.file": "File",
+    "gui.preview.keep": "Kept file: {path}",
+    "gui.step.tags": "Tags",
+    "gui.step.rename": "Rename",
+    "gui.step.sort": "Sort",
+    "gui.step.dedupe": "Duplicate",
+    "gui.preview.search": "Search changes …",
+    "gui.preview.filter.all": "All steps",
+    "gui.preview.filtered": "{shown} of {total} changes",
+    "gui.preview.no_match": "No change matches the filter.",
+    "gui.preview.copy_rows": "Copy selected changes ({shortcut})",
+    "gui.pattern.unknown_placeholder": "Unknown placeholder: {names}",
+    "gui.log.search": "Search log …",
+    "gui.rules.search": "Search rules …",
+    "gui.search.next": "Next",
+    "gui.search.previous": "Previous",
+    "gui.search.none": "No match",
+    "gui.status.prompt_copied": "Prompt copied to the clipboard",
+    "gui.dialog.export_missing.title": "Report not found",
+    "gui.dialog.export_missing.text": "The prompt file of the last export is missing:\n{path}",
+    "gui.tooltip.with_key": "{text} ({key})",
 }
 
 _DE: dict[str, str] = {
@@ -1487,7 +1510,8 @@ vocaloid = Vocaloid
                       "verschoben oder sortiert. Mit einem Zielordner wird der Ordner "
                       "dorthin kopiert und nur die Kopien werden bereinigt; die Quelle "
                       "behält ihre Tags."),
-    "gui.hint.rename_placeholders": "Platzhalter: %artist%  %albumartist%  %album%  %title%",
+    "gui.hint.rename_placeholders": ("Platzhalter: %artist%  %albumartist%  %album%  %title%"
+                                     "  %track%  %disc%  %year%"),
     "gui.hint.sort": ("Ziel: Künstler/Album/Datei – ohne Album-Tag nur Künstler/Datei. "
                       "Belegte Namen bekommen „ (2)“, „ (3)“ …"),
     "gui.hint.all": ("Ein Durchlauf: Tags bereinigen → Dateien umbenennen → in die Bibliothek "
@@ -1802,6 +1826,28 @@ vocaloid = Vocaloid
     "gui.confirm.restore.text": ("{changes} Änderungen dieses Laufs werden "
                                   "zurückgenommen. Gelöschte Kopien kommen nicht zurück."),
     "gui.confirm.keep_copies": "Die Kopien eines Kopier-Laufs behalten",
+    "gui.preview.column.step": "Schritt",
+    "gui.preview.column.file": "Datei",
+    "gui.preview.keep": "Behaltene Datei: {path}",
+    "gui.step.tags": "Tags",
+    "gui.step.rename": "Umbenennen",
+    "gui.step.sort": "Sortieren",
+    "gui.step.dedupe": "Duplikat",
+    "gui.preview.search": "Änderungen durchsuchen …",
+    "gui.preview.filter.all": "Alle Schritte",
+    "gui.preview.filtered": "{shown} von {total} Änderungen",
+    "gui.preview.no_match": "Keine Änderung passt zum Filter.",
+    "gui.preview.copy_rows": "Ausgewählte Änderungen kopieren ({shortcut})",
+    "gui.pattern.unknown_placeholder": "Unbekannter Platzhalter: {names}",
+    "gui.log.search": "Protokoll durchsuchen …",
+    "gui.rules.search": "Regeln durchsuchen …",
+    "gui.search.next": "Weiter",
+    "gui.search.previous": "Zurück",
+    "gui.search.none": "Kein Treffer",
+    "gui.status.prompt_copied": "Prompt in die Zwischenablage kopiert",
+    "gui.dialog.export_missing.title": "Report nicht gefunden",
+    "gui.dialog.export_missing.text": "Die Prompt-Datei des letzten Exports fehlt:\n{path}",
+    "gui.tooltip.with_key": "{text} ({key})",
 }
 
 _CATALOGS: dict[str, dict[str, str]] = {"en": _EN, "de": _DE}

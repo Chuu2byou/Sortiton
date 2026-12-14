@@ -1795,13 +1795,21 @@ class MainWindow(QMainWindow):
             from PySide6.QtGui import QDesktopServices
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_dir)))
 
-    def _apply_theme(self) -> None:
-        self._theme = palette.resolve_theme()
+    def _apply_theme(self, scheme: str | None = None) -> None:
+        self._theme = scheme if scheme is not None else palette.resolve_theme()
         theme.apply(self._app(), self._theme)
         self._apply_button_icons()
         self._refresh_preview_states()
         if self._last_result_kind:
             self._render_stats(self._last_result_kind, self._last_result_values)
+
+    def system_scheme_changed(self, scheme: str) -> None:
+        """The desktop switched its colour scheme while the window is open."""
+        if settings.resolve_theme() != "auto":
+            return  # The user picked a fixed theme; leave it alone.
+        if scheme == self._theme:
+            return
+        self._apply_theme(scheme)
 
     def _retranslate(self) -> None:
         self.setWindowTitle(i18n.t("gui.window.title"))

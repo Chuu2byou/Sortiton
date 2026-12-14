@@ -2,24 +2,29 @@
 
 The window starts with the template when the file is empty, can reload the
 file, insert the template again, hand the file to the system editor, and
-protects unsaved changes.  Saving checks whether the file changed on disk in
-the meantime and keeps the default-rules marker.
+protects unsaved changes.  The editor highlights the INI syntax and offers a
+search bar.  Saving checks whether the file changed on disk in the meantime and
+keeps the default-rules marker.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, Qt, QUrl
+from PySide6.QtGui import (
+    QDesktopServices, QGuiApplication, QKeySequence, QShortcut, QTextCursor,
+    QTextDocument,
+)
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox,
+    QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
 from .. import config, i18n, palette, rules
 from ..fileops import atomic_write_text
 from . import theme
+from .rules_highlighter import RulesHighlighter
 
 
 class RulesDialog(QDialog):
@@ -57,11 +62,33 @@ class RulesDialog(QDialog):
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
+        search_row = QHBoxLayout()
+        search_row.setSpacing(theme.px(8))
+        self._search_field = QLineEdit()
+        self._search_field.setPlaceholderText(i18n.t("gui.rules.search"))
+        self._search_field.installEventFilter(self)
+        self._search_field.textChanged.connect(self._search_changed)
+        search_row.addWidget(self._search_field, 1)
+        previous = QPushButton(i18n.t("gui.search.previous"))
+        previous.setObjectName("Quiet")
+        previous.clicked.connect(self._search_previous)
+        search_row.addWidget(previous)
+        following = QPushButton(i18n.t("gui.search.next"))
+        following.setObjectName("Quiet")
+        following.clicked.connect(self._search_next)
+        search_row.addWidget(following)
+        self._search_none = QLabel("")
+        self._search_none.setObjectName("Faint")
+        search_row.addWidget(self._search_none)
+        layout.addLayout(search_row)
+
         self.editor = QPlainTextEdit()
         self.editor.setObjectName("Editor")
         self.editor.setFont(theme.app_fonts(QApplication.instance())["mono"])
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.editor.setTabStopDistance(theme.pxf(32))
+        # Keep the wrapper: the editor's document owns the highlighter.
+        self._highlighter = RulesHighlighter(self.editor, self._theme_name())
         layout.addWidget(self.editor, 1)
 
         self._status = QLabel("")
@@ -94,6 +121,7 @@ class RulesDialog(QDialog):
         layout.addLayout(buttons)
 
         QShortcut(QKeySequence.StandardKey.Save, self, self._save_rules)
+        QShortcut(QKeySequence.StandardKey.Find, self, self._focus_search)
 
     def _resize_for_screen(self) -> None:
         screen = self._window.screen() or QGuiApplication.primaryScreen()
@@ -140,10 +168,54 @@ class RulesDialog(QDialog):
             f"color: {colour};" if colour is not None else "")
 
     def _colour(self, key: str) -> str:
+        return palette.colours(self._theme_name())[key]
+
+    def _theme_name(self) -> str:
+        """The window's theme, or the resolved mode when there is none."""
         mode = getattr(self._window, "_theme", None)
-        if mode is None:
-            mode = palette.resolve_theme()
-        return palette.colours(mode)[key]
+        return mode if mode is not None else palette.resolve_theme()
+
+    # --- search -----------------------------------------------------------
+    def _focus_search(self) -> None:
+        self._search_field.setFocus()
+        self._search_field.selectAll()
+
+    def _search(self, backward: bool = False) -> None:
+        """Find the next hit, wrapping around at the document edge."""
+        text = self._search_field.text()
+        if not text:
+            self._search_none.setText("")
+            return
+        found = self._find(text, backward)
+        if not found:
+            self.editor.moveCursor(QTextCursor.MoveOperation.End if backward
+                                   else QTextCursor.MoveOperation.Start)
+            found = self._find(text, backward)
+        self._search_none.setText("" if found else i18n.t("gui.search.none"))
+
+    def _search_previous(self) -> None:
+        self._search(backward=True)
+
+    def _search_next(self) -> None:
+        self._search()
+
+    def _search_changed(self, _text: str) -> None:
+        self._search()
+
+    def _find(self, text: str, backward: bool) -> bool:
+        if backward:
+            return self.editor.find(text, QTextDocument.FindFlag.FindBackward)
+        return self.editor.find(text)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt naming)
+        """Shift+Enter searches backward; plain Enter keeps searching."""
+        if (watched is self._search_field
+                and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+            self._search(backward=bool(
+                event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+            return True
+        return super().eventFilter(watched, event)
 
     # --- actions ----------------------------------------------------------
     def _insert_template(self) -> None:

@@ -29,6 +29,10 @@ def _display_path(path: object, root: str = "") -> str:
     return Path(text).name
 
 
+#: Public alias of :func:`_display_path` for the full preview rows.
+display_path = _display_path
+
+
 def signature(page: str, values: tuple, rules_id: tuple = ()) -> tuple:
     """Build the same signature from concrete form values as the GUI."""
     if page == "tools":

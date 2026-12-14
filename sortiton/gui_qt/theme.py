@@ -358,15 +358,17 @@ def style_sheet(theme: str, scale: float | None = None) -> str:
         padding: {p(6)}px;
     }}
 
-    QTreeWidget, QTableWidget {{
+    QTreeWidget, QTableWidget, QTableView {{
         background: {c['CARD']};
         alternate-background-color: {c['SURFACE']};
         border: none;
         gridline-color: transparent;
         outline: none;
     }}
-    QTreeWidget::item, QTableWidget::item {{ padding: {p(3)}px {p(4)}px; }}
-    QTreeWidget::item:selected, QTableWidget::item:selected {{
+    QTreeWidget::item, QTableWidget::item, QTableView::item {{
+        padding: {p(3)}px {p(4)}px;
+    }}
+    QTreeWidget::item:selected, QTableWidget::item:selected, QTableView::item:selected {{
         background: {c['SURFACE']};
         color: {c['TEXT']};
     }}

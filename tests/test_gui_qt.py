@@ -30,6 +30,10 @@ def qt_app():
     yield app
 
 
+#: Dialogs whose ``deleteLater()`` is still pending; see ``_rules_dialog``.
+_PENDING_DELETE: list[tuple[object, object]] = []
+
+
 @pytest.fixture
 def window(qt_app, monkeypatch):
     from sortiton.gui_qt import window as window_module
@@ -434,7 +438,13 @@ def _rules_dialog(qt_app, monkeypatch, tmp_path):
             self.refreshed += 1
 
     parent = FakeWindow()
-    return rules_dialog.RulesDialog(parent), path, parent
+    dialog = rules_dialog.RulesDialog(parent)
+    # ``deleteLater()`` posts an event that fires in a later event loop spin.
+    # Dropping the Python wrappers before that leaves the posted event pointing
+    # at freed memory (segfault in the next ``processEvents``/``qWait``), so the
+    # pair stays referenced until the process ends.
+    _PENDING_DELETE.append((dialog, parent))
+    return dialog, path, parent
 
 
 def test_rules_dialog_has_the_tk_actions(qt_app, monkeypatch, tmp_path) -> None:
