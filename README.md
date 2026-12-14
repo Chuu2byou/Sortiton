@@ -63,7 +63,8 @@ sortiton dedupe ~/Music --apply
 sortiton restore --apply
 ```
 
-Placeholders: `%artist%`, `%albumartist%`, `%album%`, `%title%`.
+Placeholders: `%artist%`, `%albumartist%`, `%album%`, `%title%`, `%track%`,
+`%disc%`, `%year%`.
 Default: `%artist% - %title%`. `sortiton <command> --help` lists all options.
 
 ### Folders and targets
