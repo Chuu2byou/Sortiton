@@ -69,13 +69,22 @@ def build_name(tags: dict, file_base: str, pattern: str) -> str:
     return safe_name(name)
 
 
+#: Highest " (n)" suffix both ``free_path`` and ``open_new`` try.
+_FREE_NAME_LIMIT = 9999
+
+
+def _numbered(path: Path, number: int) -> Path:
+    """Return the ``"name (number).ext"`` variant of ``path``."""
+    return path.with_name(f"{path.stem} ({number}){path.suffix}")
+
+
 def free_path(path: Path) -> Path:
     """Return a free path, never overwriting it (" (2)", " (3)", ...)."""
     path = Path(path)
     if not path.exists():
         return path
-    for number in range(2, 1000):
-        candidate = path.with_name(f"{path.stem} ({number}){path.suffix}")
+    for number in range(2, _FREE_NAME_LIMIT + 1):
+        candidate = _numbered(path, number)
         if not candidate.exists():
             return candidate
     raise RuntimeError(i18n.t("file.error.no_free_name", path=path))
@@ -84,8 +93,8 @@ def free_path(path: Path) -> Path:
 def open_new(path: Path):
     """Create a new text file and return ``(path, handle)``."""
     path = Path(path)
-    for _ in range(1000):
-        candidate = free_path(path)
+    for number in range(1, _FREE_NAME_LIMIT + 1):
+        candidate = path if number == 1 else _numbered(path, number)
         try:
             return candidate, candidate.open("x", encoding="utf-8")
         except FileExistsError:
@@ -122,15 +131,13 @@ def free_target(dst: Path, used: set[str], ignore: Path | None = None) -> Path:
         return dst
 
     base = re.sub(r" \(\d+\)$", "", dst.stem)
-    number = 2
-    while number <= 9999:
+    for number in range(2, _FREE_NAME_LIMIT + 1):
         candidate = dst.with_name(f"{base} ({number}){dst.suffix}")
         k = _key(candidate)
         taken = k in used or (candidate.exists() and not _same_file(candidate, ignore))
         if not taken:
             used.add(k)
             return candidate
-        number += 1
 
     raise RuntimeError(i18n.t("file.error.no_free_name", path=dst))
 

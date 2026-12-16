@@ -139,6 +139,23 @@ def test_open_new_never_truncates() -> None:
         check("the second file is separate", second_path.read_text() == "second\n")
 
 
+def test_free_path_and_open_new_share_the_name_limit() -> None:
+    """Both helpers use the same upper bound for numbered fallback names."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "log.txt"
+        path.write_text("", encoding="utf-8")
+        (Path(tmp) / "log (2).txt").write_text("", encoding="utf-8")
+        failures = 0
+        with mock.patch.object(files, "_FREE_NAME_LIMIT", 2):
+            for call in (lambda: files.free_path(path),
+                         lambda: files.open_new(path)):
+                try:
+                    call()
+                except RuntimeError:
+                    failures += 1
+        check("both helpers stop at the shared limit", failures == 2, str(failures))
+
+
 def test_same_content_rejects_an_early_difference() -> None:
     """Same size, different first byte: the comparison must detect the difference."""
     with tempfile.TemporaryDirectory() as tmp:
