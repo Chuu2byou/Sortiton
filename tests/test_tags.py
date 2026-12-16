@@ -235,3 +235,51 @@ def test_mutagen_write_is_atomic_on_failure() -> None:
 
         check("the original is unchanged", path.read_bytes() == original)
         check("the temporary file was removed", not list(Path(tmp).glob(".sortiton-*")))
+
+
+def test_mp4_pairs_rejects_invalid_numbers() -> None:
+    """Malformed track/disc strings raise a clear ValueError, not raw int()."""
+    from sortiton.tags import _mp4_pairs
+
+    assert _mp4_pairs("3/12") == [(3, 12)]
+    assert _mp4_pairs("3") == [(3, 0)]
+    with pytest.raises(ValueError):
+        _mp4_pairs("A1")
+    with pytest.raises(ValueError):
+        _mp4_pairs("3/abc")
+
+
+def test_write_tags_wraps_any_writer_failure_in_runtime_error() -> None:
+    """The documented contract is True or RuntimeError, never another error."""
+    from sortiton import tags
+
+    with tempfile.TemporaryDirectory() as tmp:
+        song = Path(tmp) / "song.mp3"
+        song.write_bytes(b"x")
+        with mock.patch.object(tags, "_write_mutagen",
+                               side_effect=RuntimeError("mutagen failed")), \
+                mock.patch.object(tags, "_write_ffmpeg",
+                                  side_effect=OSError("disk full")):
+            with pytest.raises(RuntimeError):
+                tags.write_tags(song, {"artist": "X"})
+
+
+def test_ffprobe_command_has_double_dash_and_no_stdin() -> None:
+    """A path starting with '-' is not an option; ffprobe cannot read stdin."""
+    import subprocess
+
+    from sortiton import tags
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((list(command), kwargs))
+        return subprocess.CompletedProcess(
+            command, 0, '{"streams": [], "format": {}}', "")
+
+    with mock.patch.object(tags.subprocess, "run", side_effect=fake_run):
+        tags._ffprobe_info(Path("-dash.mp3"))
+    command, kwargs = calls[0]
+    assert "--" in command
+    assert command.index("--") < command.index("-dash.mp3")
+    assert kwargs.get("stdin") is subprocess.DEVNULL

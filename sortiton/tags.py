@@ -205,7 +205,10 @@ def _mp4_pairs(value: str) -> list[tuple[int, int]]:
     if not text:
         return []
     number, _, total = text.partition("/")
-    return [(int(number), int(total or 0))]
+    try:
+        return [(int(number), int(total or 0))]
+    except ValueError as error:
+        raise ValueError(f"invalid MP4 track/disc value: {value!r}") from error
 
 
 def _read_asf(info: TrackInfo, tag) -> None:
@@ -262,8 +265,9 @@ def _ffprobe_info(path: Path) -> TrackInfo:
     try:
         result = subprocess.run(
             ["ffprobe", "-v", "quiet", "-print_format", "json",
-             "-show_format", "-show_streams", str(path)],
-            capture_output=True, text=True, timeout=120, check=False)
+             "-show_format", "-show_streams", "--", str(path)],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            timeout=120, check=False)
         data = json.loads(result.stdout or "{}")
     except Exception:  # noqa: BLE001
         data = {}
@@ -371,10 +375,19 @@ def write_tags(path: Path, updates: dict) -> bool:
     never hides a failure.
     """
     try:
-        return _write_mutagen(path, updates)
+        if _write_mutagen(path, updates) is not False:
+            return True
     except Exception:  # noqa: BLE001 - mutagen may be missing or fail
         pass
-    return _write_ffmpeg(path, updates)
+    try:
+        if _write_ffmpeg(path, updates) is not False:
+            return True
+    except RuntimeError:
+        raise
+    except Exception as error:  # noqa: BLE001 - normalize every writer failure
+        raise RuntimeError(
+            f"tags could not be written: {Path(path).name}: {error}") from error
+    raise RuntimeError(f"tags could not be written: {Path(path).name}")
 
 
 def _write_mutagen(path: Path, updates: dict) -> bool:
