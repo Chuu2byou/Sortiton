@@ -200,6 +200,70 @@ def test_selected_text(qt_app):
     assert "New/b.mp3" in lines[1]
 
 
+def test_details_show_full_values_of_selected_row(qt_app):
+    table = PreviewTable()
+    table.set_rows(_rows())
+    assert table._details.isVisibleTo(table)
+    assert table._details.toPlainText() == ""
+    assert table._details.placeholderText() == i18n.t("gui.preview.detail.hint")
+    _select_row(table, 1)
+    assert table._details.isVisibleTo(table)
+    details = table._details.toPlainText()
+    assert i18n.t("gui.preview.detail.row", step=i18n.t("gui.step.tags"),
+                  field=i18n.t("gui.field.artist")) in details
+    assert i18n.t("gui.preview.detail.file", path="folder/a.mp3") in details
+    assert i18n.t("gui.preview.detail.old", value="Old Artist") in details
+    assert i18n.t("gui.preview.detail.new", value="New Artist") in details
+    table.clear()
+    assert not table._details.isVisibleTo(table)
+
+
+def test_details_include_kept_file_and_survive_retranslate(qt_app):
+    table = PreviewTable()
+    table.set_rows(_rows())
+    flags = QItemSelectionModel.SelectionFlag
+    selection = table._table.selectionModel()
+    selection.setCurrentIndex(table._filter_model.index(3, 0),
+                              flags.Select | flags.Rows)
+    assert i18n.t("gui.preview.keep",
+                  path="folder/keeper.mp3") in table._details.toPlainText()
+    i18n.set_language("de")
+    table.retranslate()
+    details = table._details.toPlainText()
+    assert i18n.t("gui.preview.detail.file", path="folder/d.mp3") in details
+    assert table._details.placeholderText() == i18n.t("gui.preview.detail.hint")
+
+
+def test_details_clear_when_filter_hides_the_selected_row(qt_app):
+    table = PreviewTable()
+    table.set_rows(_rows())
+    _select_row(table, 1)
+    assert "Old Artist" in table._details.toPlainText()
+    table._search.setText("b.mp3")  # only the rename row remains
+    table._apply_search()
+    assert table._filter_model.rowCount() == 1
+    assert table._details.toPlainText() == ""
+
+
+def test_details_colours_step_labels_and_new_value(qt_app):
+    """The detail box uses theme colours to separate step from content."""
+    table = PreviewTable("dark")
+    table.set_theme("dark")
+    table.set_rows(_rows())
+    _select_row(table, 1)
+    dark = palette.colours("dark")
+    markup = table._details.toHtml().lower()
+    assert dark["ACCENT"].lower() in markup
+    assert dark["GREEN"].lower() in markup
+    assert dark["TEXT_MUTED"].lower() in markup
+    table.set_theme("light")
+    light = palette.colours("light")
+    markup = table._details.toHtml().lower()
+    assert light["ACCENT"].lower() in markup
+    assert light["GREEN"].lower() in markup
+    assert dark["ACCENT"].lower() not in markup
+
+
 def test_copy_shortcut_fills_clipboard(qt_app):
     table = PreviewTable()
     table.set_rows(_rows())

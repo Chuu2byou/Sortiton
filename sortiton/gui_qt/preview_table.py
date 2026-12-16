@@ -1,19 +1,22 @@
 """The full preview table: every planned change as a searchable, sortable row.
 
-The three building blocks are standalone; wiring them into the main window is
-done elsewhere: :class:`PlanTableModel` holds the rows,
+The main window embeds :class:`PreviewTable`; the three building blocks stay
+usable on their own: :class:`PlanTableModel` holds the rows,
 :class:`PlanFilterModel` searches and filters them, :class:`PreviewTable`
-bundles search field, step filter, counter and table.
+bundles search field, step filter, counter, table and the detail view of the
+selected row.
 """
 
 from __future__ import annotations
+
+import html
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QTableView,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QTableView, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from .. import i18n, palette
@@ -164,7 +167,7 @@ class PlanFilterModel(QSortFilterProxyModel):
 
 
 class PreviewTable(QWidget):
-    """Search field, step filter, counter and the table of every planned change."""
+    """Search, step filter, counter, table and detail view of all planned changes."""
 
     def __init__(self, theme: str = "light", parent=None) -> None:
         super().__init__(parent)
@@ -219,6 +222,19 @@ class PreviewTable(QWidget):
         header.resizeSection(0, px(110))
         header.resizeSection(2, px(120))
 
+        self._details = QTextEdit()
+        self._details.setObjectName("Details")
+        self._details.setReadOnly(True)
+        self._details.setTabChangesFocus(True)
+        self._details.document().setDocumentMargin(0)
+        self._details.setPlaceholderText(i18n.t("gui.preview.detail.hint"))
+        self._details.setFixedHeight(px(124))
+        self._details.setVisible(False)
+        selection = self._table.selectionModel()
+        selection.currentChanged.connect(self._update_details)
+        selection.selectionChanged.connect(self._update_details)
+        self._filter_model.modelReset.connect(self._update_details)
+
         self._copy = QShortcut(QKeySequence.StandardKey.Copy, self._table)
         # Widget scope: Ctrl+C must stay usable in the other inputs of the window.
         self._copy.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -236,6 +252,8 @@ class PreviewTable(QWidget):
         layout.addLayout(controls)
         layout.addWidget(self._counter)
         layout.addWidget(self._table, 1)
+        layout.addWidget(self._details)
+        self._update_details()
 
     def set_rows(self, rows: list[PlanRow], total: int = 0) -> None:
         """Show new rows; ``total`` is the real count including dropped rows."""
@@ -255,9 +273,10 @@ class PreviewTable(QWidget):
         self.set_rows([], 0)
 
     def set_theme(self, theme: str) -> None:
-        """Re-colour the new-value column after the palette changed."""
+        """Re-colour the table and the detail view after the palette changed."""
         self._theme = theme
         self._table_model.set_theme(theme)
+        self._update_details()
 
     def retranslate(self) -> None:
         """Refresh every translated text after a language switch."""
@@ -269,6 +288,8 @@ class PreviewTable(QWidget):
             self._filter.setItemText(index, i18n.t(key))
         self._update_copy_tooltip()
         self._update_counter()
+        self._details.setPlaceholderText(i18n.t("gui.preview.detail.hint"))
+        self._update_details()
 
     def selected_text(self) -> str:
         """Selected rows, tab separated, with the column titles first."""
@@ -284,6 +305,71 @@ class PreviewTable(QWidget):
                      for column in range(len(PlanTableModel.COLUMNS))]
             lines.append("\t".join(str(cell) for cell in cells))
         return "\n".join(lines)
+
+    def _current_index(self) -> QModelIndex:
+        """The row whose details belong below the table: current or first."""
+        selection = self._table.selectionModel()
+        if selection is None:
+            return QModelIndex()
+        current = self._table.currentIndex()
+        if current.isValid() and selection.isSelected(current):
+            return current
+        rows = selection.selectedRows()
+        return rows[0] if rows else QModelIndex()
+
+    def _update_details(self, *_args) -> None:
+        """Show the complete values of the selected row below the table."""
+        self._details.setVisible(bool(self._rows))
+        index = self._current_index()
+        if not index.isValid():
+            self._details.clear()
+            return
+        values = [
+            str(self._filter_model.index(index.row(), column)
+                .data(Qt.ItemDataRole.DisplayRole) or "")
+            for column in range(len(PlanTableModel.COLUMNS))
+        ]
+        step, path, field_name, old, new = values
+        c = palette.colours(self._theme)
+        empty = i18n.t("gui.preview.details.empty_value")
+        lines = [
+            self._detail_row(step, field_name, c),
+            self._detail_line("gui.preview.detail.file", "path", path, c),
+            self._detail_line("gui.preview.detail.old", "value", old or empty, c),
+            self._detail_line("gui.preview.detail.new", "value", new or empty, c,
+                              value_colour=c["GREEN"]),
+        ]
+        source = self._filter_model.mapToSource(index)
+        plan_row = self._table_model.row_at(source.row())
+        if plan_row.keep:
+            lines.append(self._detail_line("gui.preview.keep", "path",
+                                           plan_row.keep, c))
+        self._details.setHtml('<p style="margin:0;">' + "<br>".join(lines) + "</p>")
+
+    @staticmethod
+    def _detail_row(step: str, field_name: str, c: dict[str, str]) -> str:
+        """The step/field line: coloured step, quiet dot, bold field."""
+        before, _, rest = i18n.t("gui.preview.detail.row").partition("{step}")
+        between, _, after = rest.partition("{field}")
+        return (
+            f'{html.escape(before)}'
+            f'<span style="color:{c["ACCENT"]}; font-weight:bold;">'
+            f'{html.escape(step)}</span>'
+            f'<span style="color:{c["TEXT_FAINT"]};">{html.escape(between)}</span>'
+            f'<span style="font-weight:bold;">{html.escape(field_name)}</span>'
+            f'{html.escape(after)}'
+        )
+
+    @staticmethod
+    def _detail_line(key: str, name: str, value: str,
+                     c: dict[str, str], value_colour: str | None = None) -> str:
+        """One labelled detail line with a muted label and an escaped value."""
+        prefix, _, suffix = i18n.t(key).partition("{" + name + "}")
+        value = html.escape(value).replace("\n", "<br>")
+        if value_colour:
+            value = f'<span style="color:{value_colour};">{value}</span>'
+        return (f'<span style="color:{c["TEXT_MUTED"]};">{html.escape(prefix)}</span>'
+                f'{value}{html.escape(suffix)}')
 
     def _start_search(self, *_args) -> None:
         """Restart the debounce timer of the search field."""

@@ -39,15 +39,24 @@ def test_file_events_one_row_each():
 
 
 def test_dedupe_row_carries_the_kept_file():
-    rows = PlanRows(source_root="/src", target_root="/src")
+    # The GUI starts dedupe without a target folder; the target and the kept
+    # file still belong to the source tree and must stay readable there.
+    rows = PlanRows(source_root="/src")
     rows.absorb(FilePlanEvent("dedupe", {}, "/src/dup.mp3", "/src/.duplicates/dup.mp3",
                               keep="/src/keeper.mp3"))
     rows.absorb(FilePlanEvent("dedupe", {}, "/src/none.mp3", "/src/.duplicates/none.mp3"))
     kept, missing = rows.rows
     assert (kept.step, kept.field, kept.old, kept.new) == (
         "dedupe", "file", "dup.mp3", ".duplicates/dup.mp3")
-    assert kept.keep == "/src/keeper.mp3"
+    assert kept.keep == "keeper.mp3"
     assert missing.keep == ""
+
+
+def test_target_falls_back_to_the_source_root():
+    """In-place tools keep the target path instead of a bare file name."""
+    rows = PlanRows(source_root="/src")
+    rows.absorb(FilePlanEvent("rename", {}, "/src/old.mp3", "/src/Artist/New.mp3"))
+    assert rows.rows[0].new == "Artist/New.mp3"
 
 
 def test_plain_events_with_data_dict():

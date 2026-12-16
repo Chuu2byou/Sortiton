@@ -54,9 +54,13 @@ class PlanRows:
         if source is None or target is None:
             return
         shown = display_path(source, self._source_root)
+        # Dedupe and other in-place tools have no output folder: their target
+        # still belongs to the source tree, so show it relative to that root
+        # instead of reducing it to a bare file name.
+        target_root = self._target_root or self._source_root
         self._add(event.kind, shown, "file", shown,
-                  display_path(target, self._target_root),
-                  "" if keep is None else str(keep))
+                  display_path(target, target_root),
+                  "" if keep is None else display_path(keep, self._source_root))
 
     def count(self, step: str | None = None) -> int:
         """Number of changes, including the rows dropped above ``ROW_LIMIT``."""

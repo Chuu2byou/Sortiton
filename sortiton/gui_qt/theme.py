@@ -162,6 +162,12 @@ def blend(base: str, tint: str, amount: float) -> str:
     return "#{:02X}{:02X}{:02X}".format(*mixed)
 
 
+def selection_background(theme: str) -> str:
+    """A selected row: accent tint, clearly apart from card and alternate row."""
+    c = palette.colours(theme)
+    return blend(c["CARD"], c["ACCENT"], 0.30 if theme == "dark" else 0.16)
+
+
 def style_sheet(theme: str, scale: float | None = None) -> str:
     """Build the style sheet for ``theme`` (``light`` or ``dark``)."""
     c = palette.colours(theme)
@@ -178,6 +184,7 @@ def style_sheet(theme: str, scale: float | None = None) -> str:
     ok_bg = blend(c["CARD"], c["GREEN"], 0.16)
     warn_bg = blend(c["CARD"], c["YELLOW"], 0.16)
     muted_bg = blend(c["CARD"], c["TEXT_MUTED"], 0.12)
+    selected_bg = selection_background(theme)
     return f"""
     QWidget {{
         background: {c['BACKGROUND']};
@@ -357,6 +364,13 @@ def style_sheet(theme: str, scale: float | None = None) -> str:
         border-radius: {radius}px;
         padding: {p(6)}px;
     }}
+    QTextEdit#Details {{
+        background: {c['FIELD']};
+        color: {c['TEXT']};
+        border: 1px solid {c['BORDER_SOFT']};
+        border-radius: {radius}px;
+        padding: {p(6)}px {p(8)}px;
+    }}
 
     QTreeWidget, QTableWidget, QTableView {{
         background: {c['CARD']};
@@ -369,7 +383,7 @@ def style_sheet(theme: str, scale: float | None = None) -> str:
         padding: {p(3)}px {p(4)}px;
     }}
     QTreeWidget::item:selected, QTableWidget::item:selected, QTableView::item:selected {{
-        background: {c['SURFACE']};
+        background: {selected_bg};
         color: {c['TEXT']};
     }}
     QTreeWidget::branch {{ background: transparent; }}
