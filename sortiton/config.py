@@ -59,6 +59,12 @@ def _xdg_user_dir(variable: str, fallback: Path, config_home: Path | None = None
     return fallback
 
 
+def _env_path(env: Mapping[str, str], name: str, default: Path) -> Path:
+    """An environment path, ignoring empty/whitespace values and expanding ``~``."""
+    value = str(env.get(name, "") or "").strip()
+    return Path(value).expanduser() if value else Path(default)
+
+
 def production_paths(*, environ: Mapping[str, str] | None = None,
                      home: Path | None = None, source_dir: Path | None = None,
                      frozen: bool | None = None, assets_base: Path | None = None) -> AppPaths:
@@ -69,31 +75,28 @@ def production_paths(*, environ: Mapping[str, str] | None = None,
     source = package.parent if source_dir is None else Path(source_dir)
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
     in_source = not is_frozen and (source / "sortiton.py").is_file()
-    data_value = env.get("XDG_DATA_HOME", "").strip()
-    data_home = Path(data_value) if data_value else home / ".local" / "share"
-    project_value = env.get("SORTITON_DATA_DIR", "").strip()
-    project = (Path(project_value) if project_value else
-               source if in_source else data_home / "sortiton")
-    config_value = env.get("XDG_CONFIG_HOME", "").strip()
-    config_home = Path(config_value) if config_value else home / ".config"
+    data_home = _env_path(env, "XDG_DATA_HOME", home / ".local" / "share")
+    project = _env_path(env, "SORTITON_DATA_DIR",
+                        source if in_source else data_home / "sortiton")
+    config_home = _env_path(env, "XDG_CONFIG_HOME", home / ".config")
     downloads = _xdg_user_dir("XDG_DOWNLOAD_DIR", home / "Downloads", config_home, home)
     assets = Path(getattr(sys, "_MEIPASS", source) if assets_base is None else assets_base)
     assets /= "assets"
-    folder_value = env.get("SORTITON_FOLDER", "").strip()
-    music_source = Path(folder_value) if folder_value else project.parent / "Musik"
+    music_source = _env_path(env, "SORTITON_FOLDER", project.parent / "Musik")
     if not music_source.is_dir():
         music_source = home / "Musik"
-    target_value = env.get("SORTITON_TARGET", "").strip()
-    music_target = Path(target_value) if target_value else home / "Musik"
+    music_target = _env_path(env, "SORTITON_TARGET", home / "Musik")
+    export_dir = _env_path(env, "SORTITON_EXPORT_DIR", downloads / "Sortiton")
+    cache_dir = _env_path(env, "XDG_CACHE_HOME", home / ".cache") / "musik_export"
     return AppPaths(
         package, source, data_home, project, assets, config_home, downloads,
-        Path(env.get("SORTITON_RULES", project / "my_rules.ini")),
-        Path(env.get("SORTITON_LOG_DIR", project / "logs")),
-        Path(env.get("SORTITON_SETTINGS", project / "settings.ini")),
-        Path(env.get("SORTITON_BACKUP_DIR", project / "backups")),
-        Path(env.get("SORTITON_EXPORT_DIR") or downloads / "Sortiton"),
-        Path(env.get("SORTITON_CACHE_DIR", project / "cache")),
-        Path(env.get("XDG_CACHE_HOME", home / ".cache")) / "musik_export",
+        _env_path(env, "SORTITON_RULES", project / "my_rules.ini"),
+        _env_path(env, "SORTITON_LOG_DIR", project / "logs"),
+        _env_path(env, "SORTITON_SETTINGS", project / "settings.ini"),
+        _env_path(env, "SORTITON_BACKUP_DIR", project / "backups"),
+        export_dir,
+        _env_path(env, "SORTITON_CACHE_DIR", project / "cache"),
+        cache_dir,
         music_source, music_target, is_frozen, in_source,
     )
 

@@ -79,7 +79,7 @@ def _merge_settings(text: str, parser: configparser.ConfigParser) -> str:
 
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
+        if not line[:1].isspace() and stripped.startswith("[") and stripped.endswith("]"):
             flush()
             current = stripped[1:-1].strip()
             seen.add(current)
@@ -206,6 +206,8 @@ def save_tool_values(values: dict[str, str]) -> bool:
         parser.remove_section(SECTION_TOOLS)
     parser.add_section(SECTION_TOOLS)
     for key, value in values.items():
+        if any(char in key or char in value for char in ("\n", "\r")):
+            continue
         parser.set(SECTION_TOOLS, key, value)
     return _write(parser)
 

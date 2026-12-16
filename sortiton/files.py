@@ -78,14 +78,19 @@ def _numbered(path: Path, number: int) -> Path:
     return path.with_name(f"{path.stem} ({number}){path.suffix}")
 
 
+def _present(path: Path) -> bool:
+    """True for every directory entry, including a broken symlink."""
+    return path.exists() or path.is_symlink()
+
+
 def free_path(path: Path) -> Path:
     """Return a free path, never overwriting it (" (2)", " (3)", ...)."""
     path = Path(path)
-    if not path.exists():
+    if not _present(path):
         return path
     for number in range(2, _FREE_NAME_LIMIT + 1):
         candidate = _numbered(path, number)
-        if not candidate.exists():
+        if not _present(candidate):
             return candidate
     raise RuntimeError(i18n.t("file.error.no_free_name", path=path))
 
@@ -115,7 +120,7 @@ def _same_file(first: Path, second: Path | None) -> bool:
         return first.samefile(second)
     except OSError:
         return (_key(first) == _key(second)
-                and first.exists() and second.exists())
+                and _present(first) and _present(second))
 
 
 def free_target(dst: Path, used: set[str], ignore: Path | None = None) -> Path:
@@ -126,7 +131,7 @@ def free_target(dst: Path, used: set[str], ignore: Path | None = None) -> Path:
         used.add(key)
         return dst
 
-    if key not in used and not dst.exists():
+    if key not in used and not _present(dst):
         used.add(key)
         return dst
 
@@ -134,7 +139,7 @@ def free_target(dst: Path, used: set[str], ignore: Path | None = None) -> Path:
     for number in range(2, _FREE_NAME_LIMIT + 1):
         candidate = dst.with_name(f"{base} ({number}){dst.suffix}")
         k = _key(candidate)
-        taken = k in used or (candidate.exists() and not _same_file(candidate, ignore))
+        taken = k in used or (_present(candidate) and not _same_file(candidate, ignore))
         if not taken:
             used.add(k)
             return candidate

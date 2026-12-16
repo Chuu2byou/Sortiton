@@ -218,3 +218,76 @@ def test_settings_keep_comments_and_order() -> None:
                   settings.read_tool_values() == {"export.chunk_chars": "50000",
                                                   "export.examples": "10"},
                   str(settings.read_tool_values()))
+
+
+def test_production_paths_ignore_blank_env_and_expand_tilde(tmp_path) -> None:
+    """Whitespace-only environment values fall back; ``~`` paths are expanded."""
+    from sortiton import config
+
+    home = tmp_path / "home"
+    home.mkdir()
+    blank = {name: "   " for name in (
+        "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+        "SORTITON_DATA_DIR", "SORTITON_FOLDER", "SORTITON_TARGET",
+        "SORTITON_EXPORT_DIR", "SORTITON_RULES", "SORTITON_LOG_DIR",
+        "SORTITON_SETTINGS", "SORTITON_BACKUP_DIR", "SORTITON_CACHE_DIR")}
+    paths = config.production_paths(
+        environ=blank, home=home, source_dir=tmp_path / "install", frozen=True)
+    project = home / ".local" / "share" / "sortiton"
+    assert paths.config_home == home / ".config"
+    assert paths.data_home == home / ".local" / "share"
+    assert paths.project_dir == project
+    assert paths.legacy_cache_dir == home / ".cache" / "musik_export"
+    assert paths.export_dir == home / "Downloads" / "Sortiton"
+    assert paths.rules_file == project / "my_rules.ini"
+    assert paths.log_dir == project / "logs"
+    assert paths.settings_file == project / "settings.ini"
+    assert paths.backup_dir == project / "backups"
+    assert paths.cache_dir == project / "cache"
+    assert not paths.legacy_cache_dir.is_relative_to(Path.cwd())
+
+    with mock.patch.dict(os.environ, {"HOME": str(home)}):
+        spelled = config.production_paths(
+            environ={"SORTITON_EXPORT_DIR": "~/out",
+                     "SORTITON_RULES": "  ~/rules.ini  ",
+                     "SORTITON_LOG_DIR": "~/logs"},
+            home=home, source_dir=tmp_path / "install", frozen=True)
+    assert spelled.export_dir == home / "out"
+    assert spelled.rules_file == home / "rules.ini"
+    assert spelled.log_dir == home / "logs"
+
+
+def test_settings_merge_ignores_indented_section_header() -> None:
+    """An indented bracket line is content, not a section header."""
+    import configparser
+
+    from sortiton import settings
+
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.add_section("general")
+    parser.set("general", "language", "en")
+    parser.add_section("tools")
+    parser.set("tools", "export.examples", "5")
+
+    merged = settings._merge_settings(
+        "[general]\nlanguage = de\n  [tools]\n", parser)
+    lines = merged.splitlines()
+    assert lines.count("  [tools]") == 1
+    assert lines.count("[tools]") == 1
+    assert lines.index("  [tools]") < lines.index("[tools]")
+    assert "language = en" in lines
+    assert "export.examples = 5" in lines
+
+
+def test_save_tool_values_skips_newlines() -> None:
+    """A value or key with a line break must not inject extra settings lines."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "settings.ini"
+        with mock.patch.object(settings, "SETTINGS_FILE", path):
+            check("the save call succeeds",
+                  settings.save_tool_values({"good": "1",
+                                             "bad\nkey": "2",
+                                             "victim": "x\n[general]" }))
+            assert settings.read_tool_values() == {"good": "1"}
+        text = path.read_text(encoding="utf-8")
+        assert "victim" not in text and "bad" not in text

@@ -223,3 +223,8 @@ def test_ctrl_f_focuses_the_search_field(qt_app, monkeypatch, tmp_path) -> None:
     qt_app.processEvents()
     assert dialog._search_field.hasFocus()
     assert isinstance(dialog._search_field, QLineEdit)
+
+
+def test_section_names_are_shared_with_the_parser() -> None:
+    """The highlighter uses the parser's alias table instead of a copy."""
+    assert rules_highlighter.SECTION_NAMES is rules.SECTION_NAMES

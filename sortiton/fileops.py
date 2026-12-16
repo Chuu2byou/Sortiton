@@ -63,7 +63,7 @@ def _copy_then_unlink(source: Path, target: Path) -> None:
 
 def move_no_clobber(source: Path, target: Path) -> None:
     """Move ``source`` to ``target`` without ever replacing an existing name."""
-    if target.exists():
+    if target.exists() or target.is_symlink():
         raise FileExistsError(f"target already exists: {target}")
 
     try:

@@ -18,6 +18,22 @@ MAX_CUSTOM_REGEX_INPUT = 512
 #: Marks a rules file that already contains the shipped default rules.
 DEFAULT_RULES_MARKER = "# Sortiton default rules: v1"
 
+#: Accepted section spellings per canonical rule group.  The highlighter and
+#: the parser both read this table so they can never drift apart.
+RULE_SECTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "artist": ("artist", "artists", "künstler", "kuenstler"),
+    "artist_regex": ("artist regex", "artist-regex", "regex",
+                     "künstler regex", "kuenstler regex",
+                     "künstler-regex", "kuenstler-regex"),
+    "genre": ("genre", "genres"),
+    "protected": ("protected", "geschützt", "geschuetzt"),
+}
+SECTION_NAMES = {
+    alias: group
+    for group, aliases in RULE_SECTION_ALIASES.items()
+    for alias in aliases
+}
+
 
 def default_rules_text(lang: str | None = None) -> str:
     """The shipped default rules as active INI entries."""
@@ -300,13 +316,14 @@ def parse_custom_rules(text: str,
         warnings.append(i18n.t("rules.warn.invalid", file=file_name, error=error))
         return CustomRules(artists, artist_regex, genres, protected_rules), warnings
 
-    def section(*names: str) -> configparser.SectionProxy | None:
+    def section(group: str) -> configparser.SectionProxy | None:
+        aliases = RULE_SECTION_ALIASES[group]
         for present in parser.sections():
-            if present.strip().lower() in names:
+            if present.strip().lower() in aliases:
                 return parser[present]
         return None
 
-    simple = section("artist", "artists", "künstler", "kuenstler")
+    simple = section("artist")
     if simple is not None:
         for old, new in simple.items():
             old = old.strip()
@@ -320,8 +337,7 @@ def parse_custom_rules(text: str,
             artist_keys.append(old)
             artists.append((_artist_key_pattern(old), new))
 
-    regex = section("artist regex", "artist-regex", "regex", "künstler regex",
-                    "kuenstler regex", "künstler-regex", "kuenstler-regex")
+    regex = section("artist_regex")
     if regex is not None:
         for pattern, new in regex.items():
             pattern = pattern.strip()
@@ -344,7 +360,7 @@ def parse_custom_rules(text: str,
                 continue
             artist_regex.append((checker, new))
 
-    genre = section("genre", "genres")
+    genre = section("genre")
     if genre is not None:
         for old, new in genre.items():
             old = old.strip().lower()
@@ -355,7 +371,7 @@ def parse_custom_rules(text: str,
                 continue
             genres[old] = new
 
-    protected = section("protected", "geschützt", "geschuetzt")
+    protected = section("protected")
     if protected is not None:
         for word, wanted in protected.items():
             word = word.strip()
@@ -510,9 +526,12 @@ def clean_artist(value: str, custom: CustomRules | None = None) -> str:
 
     if ";" in new:
         parts: list[str] = []
+        seen: set[str] = set()
         for part in new.split(";"):
             part = part.strip()
-            if part and part not in parts:
+            key = part.casefold()
+            if part and key not in seen:
+                seen.add(key)
                 parts.append(part)
         new = "; ".join(parts)
 
@@ -535,6 +554,7 @@ def clean_genre(value: str, custom: CustomRules | None = None) -> str:
     custom = custom or _custom_rules()
 
     parts: list[str] = []
+    seen: set[str] = set()
     for part in re.split(r"[;,，、|]\s*", new):
         part = part.strip()
         if not part:
@@ -544,7 +564,9 @@ def clean_genre(value: str, custom: CustomRules | None = None) -> str:
             part = custom.genres[key]
             if not part:
                 continue
-        if part not in parts:
+        folded = part.casefold()
+        if folded not in seen:
+            seen.add(folded)
             parts.append(part)
 
     return "; ".join(parts)

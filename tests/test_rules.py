@@ -143,3 +143,27 @@ def test_unambiguous_alternation_is_not_flagged() -> None:
     check("both rules were loaded", len(parsed.regex) == 2,
           str([pattern.pattern for pattern, _ in parsed.regex]))
     check("no warning was raised", not warnings, str(warnings))
+
+
+def test_artist_and_genre_deduplicate_case_insensitively() -> None:
+    """The same value in another case is not repeated after cleanup."""
+    check("artist duplicates keep the first spelling",
+          rules.clean_artist("Band; band; BAND") == "Band",
+          rules.clean_artist("Band; band; BAND"))
+    check("artist separators deduplicate too",
+          rules.clean_artist("Sample Band & sample band") == "Sample Band",
+          rules.clean_artist("Sample Band & sample band"))
+    check("genre duplicates keep the first spelling",
+          rules.clean_genre("Rock, rock, ROCK") == "Rock",
+          rules.clean_genre("Rock, rock, ROCK"))
+
+
+def test_section_alias_table_covers_every_group() -> None:
+    """The parser and the highlighter share one complete alias table."""
+    assert set(rules.RULE_SECTION_ALIASES) == {
+        "artist", "artist_regex", "genre", "protected"}
+    for group, aliases in rules.RULE_SECTION_ALIASES.items():
+        for alias in aliases:
+            assert rules.SECTION_NAMES[alias] == group
+    assert rules.SECTION_NAMES["künstler"] == "artist"
+    assert rules.SECTION_NAMES["geschützt"] == "protected"

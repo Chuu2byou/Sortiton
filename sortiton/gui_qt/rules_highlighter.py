@@ -14,33 +14,13 @@ from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtWidgets import QPlainTextEdit
 
 from .. import palette
+from ..rules import SECTION_NAMES
 
 #: Full-line comment markers of :class:`configparser.ConfigParser`; this also
 #: covers ``rules.DEFAULT_RULES_MARKER``.
 COMMENT_MARKERS = ("#", ";")
 #: The only option delimiter the rules parser configures.
 ASSIGNMENT_DELIMITER = "="
-
-#: Lower-case section aliases mapped to the canonical rule group.  Mirrors the
-#: section lookups in :func:`sortiton.rules.parse_custom_rules`.
-SECTION_NAMES: dict[str, str] = {
-    "artist": "artist",
-    "artists": "artist",
-    "künstler": "artist",
-    "kuenstler": "artist",
-    "artist regex": "artist_regex",
-    "artist-regex": "artist_regex",
-    "regex": "artist_regex",
-    "künstler regex": "artist_regex",
-    "kuenstler regex": "artist_regex",
-    "künstler-regex": "artist_regex",
-    "kuenstler-regex": "artist_regex",
-    "genre": "genre",
-    "genres": "genre",
-    "protected": "protected",
-    "geschützt": "protected",
-    "geschuetzt": "protected",
-}
 
 _STATE = {"artist": 0, "artist_regex": 1, "genre": 2, "protected": 3}
 # ConfigParser's section pattern: ``[`` up to the last ``]`` on the line.

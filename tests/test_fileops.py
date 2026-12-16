@@ -295,3 +295,34 @@ def test_copy_fallback_removes_an_incomplete_destination() -> None:
         check("the partial destination is removed", not target.exists())
         check("the source survives", source.read_bytes() == b"source")
         check("no temporary files remain", not list(Path(tmp).glob(".*.tmp")))
+
+
+def test_broken_symlink_counts_as_an_existing_entry() -> None:
+    """A dangling symlink still occupies its name and must never be replaced."""
+    from sortiton import fileops
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        dangling = root / "track.mp3"
+        dangling.symlink_to(root / "missing-target")
+        check("free_path chooses the next free name",
+              files.free_path(dangling) == root / "track (2).mp3",
+              str(files.free_path(dangling)))
+        check("free_target chooses the next free name",
+              files.free_target(dangling, set()) == root / "track (2).mp3",
+              str(files.free_target(dangling, set())))
+        renamed, handle = files.open_new(dangling)
+        handle.close()
+        check("open_new skips the dangling name",
+              renamed == root / "track (2).mp3", str(renamed))
+
+        source = root / "source.mp3"
+        source.write_bytes(b"audio")
+        failed = False
+        try:
+            fileops.move_no_clobber(source, dangling)
+        except FileExistsError:
+            failed = True
+        check("move_no_clobber refuses the dangling target", failed)
+        check("the dangling symlink is untouched", dangling.is_symlink())
+        check("the source survives", source.read_bytes() == b"audio")
