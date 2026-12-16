@@ -10,6 +10,7 @@ import unittest.mock as mock
 
 from _support import (
     Path,
+    SimpleNamespace,
     _FrozenClock,
     _make_flac,
     _open_journal,
@@ -511,3 +512,37 @@ def test_undo_keeps_a_modified_copy() -> None:
         outcome = tasks._undo_step({"op": "copy", "target": copy, "original": original})
         check("the modified copy is skipped", outcome == "skipped", outcome)
         check("the modified copy is kept", copy.exists())
+
+
+def test_restore_copy_mode_undoes_tags_before_deleting_clean_copy() -> None:
+    """Cleaning a copied FLAC and undoing both steps keeps the original only."""
+    from sortiton import tasks
+
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        source = work / "src"
+        target = work / "dst"
+        source.mkdir()
+        original = source / "old_name.flac"
+        if not _make_flac(original):
+            skip("copy-mode restore", "ffmpeg could not build a FLAC")
+            return
+        write_tags(original, {"artist": "Old,Artist", "title": "Song",
+                              "album": "Album"})
+        jrn = _open_journal(work, 9)
+        args = SimpleNamespace(source=str(source), target=str(target),
+                               pattern="%artist% - %title%", move=False,
+                               apply=True, backup=False)
+        rc = tasks.cmd_all(args)
+        journal.close()
+        copies = list(target.rglob("*.flac"))
+        check("copy-mode all succeeds", rc == 0, str(rc))
+        check("the cleaned copy exists", len(copies) == 1, str(copies))
+
+        rc = cmd_restore(_restore_args(jrn, apply=True))
+        stats = current_stats("restore")
+        check("restore succeeds", rc == 0, str(rc))
+        check("the cleaned copy is deleted", not copies[0].exists(), str(copies[0]))
+        check("the original stays untouched", original.is_file())
+        check("nothing was skipped or failed",
+              stats.get("skipped") == 0 and stats.get("errors") == 0, str(stats))

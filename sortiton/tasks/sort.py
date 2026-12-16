@@ -95,16 +95,26 @@ def cmd_sort(args: CmdArgs) -> int:
     message(i18n.t("task.label.pattern", value=args.pattern))
     message()
 
-    files = list(iter_audio(source))
-    total = len(files)
-    message()
-    try:
-        unreadable: list[Path] = []
-        tags_list = probe_many(files, report=lambda i, name: progress(i, total, name),
-                               cancel=cancel, unreadable=unreadable)
-    except Cancelled:
-        message(i18n.t("task.cancelled"))
-        return 130
+    pipeline_state = getattr(args, "pipeline_state", None)
+    reuse = (pipeline_state is not None
+             and pipeline_state.get("files") is not None)
+    if reuse:
+        files = list(pipeline_state["files"])
+        total = len(files)
+        unreadable: list[Path] = list(pipeline_state.get("unreadable", []))
+        tags_list: list[dict] | None = None
+        message()
+    else:
+        files = list(iter_audio(source))
+        total = len(files)
+        message()
+        try:
+            unreadable = []
+            tags_list = probe_many(files, report=lambda i, name: progress(i, total, name),
+                                   cancel=cancel, unreadable=unreadable)
+        except Cancelled:
+            message(i18n.t("task.cancelled"))
+            return 130
 
     used: set[str] = set()
     plan: list[tuple[Path, Path]] = []
@@ -113,20 +123,31 @@ def cmd_sort(args: CmdArgs) -> int:
     for path in unreadable:
         message(i18n.t("task.error.unreadable", name=path.name))
     bad = set(unreadable)
-    pipeline_state = getattr(args, "pipeline_state", None)
 
     try:
-        for path, tags in zip(files, tags_list):
+        pairs = ((path, None) for path in files) if reuse else zip(files, tags_list)
+        for path, tags in pairs:
             cancel.check()
             if path in bad:
                 continue
+            current_path = path
+            planned_source = path
             tags_changed = False
-            if pipeline_state is not None:
+            if reuse:
+                planned_tags = pipeline_state["tags"].get(path)
+                if planned_tags is None:
+                    continue
+                original_tags = pipeline_state.get("original_tags", {}).get(path, tags)
+                tags_changed = planned_tags != original_tags
+                tags = planned_tags
+                current_path = pipeline_state.get("current", {}).get(path, path)
+                planned_source = pipeline_state.get("paths", {}).get(
+                    path, current_path)
+            elif pipeline_state is not None:
                 planned_tags = pipeline_state["tags"].get(path, tags)
                 tags_changed = planned_tags != tags
                 tags = planned_tags
-            planned_source = (pipeline_state["paths"].get(path, path)
-                              if pipeline_state is not None else path)
+                planned_source = pipeline_state["paths"].get(path, path)
             artist = tags["album_artist"] or tags["artist"] or FALLBACK_ARTIST
             album = tags["album"]
             base = build_name(tags, path.stem, args.pattern)
@@ -136,14 +157,15 @@ def cmd_sort(args: CmdArgs) -> int:
                 relative = relative / safe_name(album)
             target_path = target / relative / f"{base}{path.suffix}"
 
-            if target_path.exists():
+            if target_path.exists() or target_path.is_symlink():
                 if (target_path.resolve() == planned_source.resolve()
-                        or (not tags_changed and same_content(path, target_path))):
+                        or (not tags_changed
+                            and same_content(current_path, target_path))):
                     skipped += 1
                     continue
 
             target_path = free_target(target_path, used)
-            plan.append((path, target_path))
+            plan.append((current_path, target_path))
             report_plan("sort", source=planned_source, target=target_path)
             if not args.apply:
                 message(f"  {planned_source.name}  ->  {target_path.relative_to(target)}")
@@ -174,8 +196,12 @@ def cmd_sort(args: CmdArgs) -> int:
         backup_folder = None
         if tag_plan:
             if getattr(args, "backup", False):
-                backup_folder = backup_files(
-                    target, [path for path, _, _ in tag_plan])
+                try:
+                    backup_folder = backup_files(
+                        target, [path for path, _, _ in tag_plan], cancel)
+                except Cancelled:
+                    message(i18n.t("task.cancelled"))
+                    return 130
                 if backup_folder is None:
                     message(i18n.t("task.backup.aborted"))
                     return 2
@@ -193,9 +219,10 @@ def cmd_sort(args: CmdArgs) -> int:
     if args.apply:
         processed = placed
 
+    total_errors = errors + tag_errors
     _finish("task.sort.done",
             {"done": processed, "total": total, "skipped": skipped},
-            changed=processed, errors=errors, applied=args.apply)
+            changed=processed, errors=total_errors, applied=args.apply)
     report_stats("sort", files=total, changed=processed, skipped=skipped,
-                 errors=errors, applied=bool(args.apply))
-    return 1 if errors or tag_errors else 0
+                 errors=total_errors, applied=bool(args.apply))
+    return 1 if total_errors else 0

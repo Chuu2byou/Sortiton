@@ -770,7 +770,7 @@ def test_placement_cancellation_stops_queued_moves() -> None:
 
 def test_scan_counts_files_and_can_be_cancelled() -> None:
     """``scan`` counts files, reports a missing folder and can be cancelled."""
-    from sortiton.cancel import Cancelled, CancelToken
+    from sortiton.cancel import CancelToken
     from sortiton.tasks import cmd_scan
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -784,8 +784,8 @@ def test_scan_counts_files_and_can_be_cancelled() -> None:
 
         token = CancelToken()
         token.cancel()
-        with pytest.raises(Cancelled):
-            cmd_scan(SimpleNamespace(folder=tmp, cancel=token))
+        rc = cmd_scan(SimpleNamespace(folder=tmp, cancel=token))
+        check("a cancelled scan returns 130", rc == 130, str(rc))
 
 
 def test_backup_deduplicates_paths_that_resolve_to_the_same_file() -> None:
@@ -850,3 +850,105 @@ def test_backup_retention_does_not_let_incomplete_evict_complete() -> None:
             check("a failed backup is not returned", failed is None)
             prune_backups(keep=1)
             check("the good backup still survived", complete.is_dir())
+
+
+def test_all_pipeline_scans_and_probes_only_once(tmp_path: Path) -> None:
+    """Tags, rename and sort share one scan/probe result in every mode."""
+    from sortiton import output as out, tasks
+    from sortiton.tasks import rename, sort, tags as tag_tasks
+
+    source = tmp_path / "src"
+    target = tmp_path / "dst"
+    source.mkdir()
+    (source / "old.mp3").write_bytes(b"audio")
+    tags = {"artist": "Old ", "album_artist": "", "album": "Album",
+            "title": "Song", "genre": "", "track": "", "disc": "", "year": ""}
+    calls: list[list[Path]] = []
+
+    def probe(paths, **_kwargs):
+        calls.append([Path(path) for path in paths])
+        return [dict(tags) for _ in paths]
+
+    for apply in (False, True):
+        calls.clear()
+        args = SimpleNamespace(source=str(source), target=str(target),
+                               pattern="%artist% - %title%", move=False,
+                               apply=apply, backup=False)
+        context = out.RunContext()
+        with mock.patch.object(tag_tasks, "probe_many", side_effect=probe), \
+                mock.patch.object(rename, "probe_many",
+                                  side_effect=AssertionError("rename probed again")), \
+                mock.patch.object(sort, "probe_many",
+                                  side_effect=AssertionError("sort probed again")), \
+                mock.patch.object(rename, "iter_audio",
+                                  side_effect=AssertionError("rename walked again")), \
+                mock.patch.object(sort, "iter_audio",
+                                  side_effect=AssertionError("sort walked again")), \
+                mock.patch.object(tag_tasks, "write_tags", return_value=True):
+            report = context.execute(lambda: tasks.cmd_all(args))
+        check(f"pipeline apply={apply} succeeds", report.returncode == 0,
+              str(report.returncode))
+        check(f"pipeline apply={apply} probes once", len(calls) == 1, str(calls))
+    destination = target / "Old" / "Album" / "Old - Song.mp3"
+    check("the copied file is sorted", destination.is_file(), str(destination))
+
+
+def test_all_move_apply_uses_old_tags_when_tag_write_fails(tmp_path: Path) -> None:
+    """A failed tag write must not feed unwritten tags to rename or sort."""
+    from sortiton import output as out, tasks
+    from sortiton.tasks import tags as tag_tasks
+
+    source = tmp_path / "src"
+    target = tmp_path / "dst"
+    source.mkdir()
+    track = source / "old.mp3"
+    track.write_bytes(b"audio")
+    tags = {"artist": "Old,Artist", "album_artist": "", "album": "Album",
+            "title": "Song", "genre": "", "track": "", "disc": "", "year": ""}
+    args = SimpleNamespace(source=str(source), target=str(target),
+                           pattern="%artist% - %title%", move=True, apply=True,
+                           backup=False)
+    context = out.RunContext()
+    with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]), \
+            mock.patch.object(tag_tasks, "write_tags",
+                              side_effect=OSError("disk full")):
+        report = context.execute(lambda: tasks.cmd_all(args))
+
+    destination = target / "Old,Artist" / "Album" / "Old,Artist - Song.mp3"
+    check("the failed tag write makes the run fail", report.returncode == 1,
+          str(report.returncode))
+    check("rename and sort use the unwritten old tags", destination.is_file(),
+          str(sorted(path.relative_to(target) for path in target.rglob("*"))))
+    check("the cleaned-tag folder was not used", not (target / "Old; Artist").exists())
+
+
+def test_backup_cancellation_retires_the_incomplete_folder(tmp_path: Path) -> None:
+    """A cancelled backup raises Cancelled and leaves no regular backup folder."""
+    from sortiton.backup import backup_files
+    from sortiton.cancel import Cancelled, CancelToken
+
+    source = tmp_path / "music"
+    source.mkdir()
+    first = source / "one.mp3"
+    second = source / "two.mp3"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    backups = tmp_path / "backups"
+    token = CancelToken()
+    paths = replace(config.current_paths(), backup_dir=backups)
+
+    def copy_then_cancel(origin: Path, destination: Path) -> None:
+        destination.write_bytes(origin.read_bytes())
+        token.cancel()
+
+    with config.use_paths(paths), \
+            mock.patch("sortiton.backup.copy_new", side_effect=copy_then_cancel), \
+            mock.patch("sortiton.output.message"):
+        with pytest.raises(Cancelled):
+            backup_files(source, [first, second], token)
+
+    check("no incomplete folder stays in the backup namespace",
+          not list(backups.glob("backup_*")), str(list(backups.glob("*"))))
+    retired = list((backups / "failed").glob("backup_*"))
+    check("the incomplete folder is retired for evidence", len(retired) == 1,
+          str(retired))

@@ -99,11 +99,13 @@ def _write_diff_csv(groups: dict[str, dict[tuple[str, str], list[Path]]],
     return len(rows)
 
 
-def apply_tag_plan(plan: list[tuple[Path, dict, dict]], cancel) -> tuple[int, int]:
+def apply_tag_plan(plan: list[tuple[Path, dict, dict]], cancel,
+                   failed: list[Path] | None = None) -> tuple[int, int]:
     """Write planned tag changes to ``plan``; returns (written, errors).
 
     ``plan`` holds ``(path, before, diff)`` entries. Raises :class:`Cancelled`
-    after stopping the workers when the run is cancelled.
+    after stopping the workers when the run is cancelled. Failed paths are
+    appended to ``failed`` when the caller needs to know which stayed old.
     """
     if not plan:
         return 0, 0
@@ -119,8 +121,7 @@ def apply_tag_plan(plan: list[tuple[Path, dict, dict]], cancel) -> tuple[int, in
         old = {key: before[key] for key in diff} if before else {}
         try:
             cancel.check()
-            if write_tags(path, diff) is False:
-                raise RuntimeError(f"tags could not be written: {path.name}")
+            write_tags(path, diff)
             journal.record_tags(path, old, diff)
             with lock:
                 done_count += 1
@@ -131,6 +132,8 @@ def apply_tag_plan(plan: list[tuple[Path, dict, dict]], cancel) -> tuple[int, in
             journal.record_failure("tags", error, path=str(path), before=old)
             with lock:
                 errors += 1
+                if failed is not None:
+                    failed.append(path)
                 message(i18n.t("task.error.file", name=path.name, error=error))
 
     pool = ThreadPoolExecutor(max_workers=WRITE_WORKERS)
@@ -200,6 +203,13 @@ def cmd_tags(args: CmdArgs) -> int:
         message(i18n.t("task.cancelled"))
         return 130
 
+    pipeline_state = getattr(args, "pipeline_state", None)
+    if pipeline_state is not None:
+        pipeline_state["files"] = list(files)
+        pipeline_state["unreadable"] = list(unreadable)
+        for key in ("tags", "paths", "tag_diffs", "original_tags", "current"):
+            pipeline_state.setdefault(key, {})
+
     plan: list[tuple[Path, dict, dict]] = []
     bad = set(unreadable)
     custom = rules_snapshot()
@@ -227,10 +237,11 @@ def cmd_tags(args: CmdArgs) -> int:
                 "disc":         _normalise_number(tags.get("disc", ""), track_format),
             }
             diff = {k: v for k, v in new.items() if v != tags.get(k, "")}
-            pipeline_state = getattr(args, "pipeline_state", None)
             if pipeline_state is not None:
                 pipeline_state["tags"][path] = {**tags, **new}
+                pipeline_state["original_tags"][path] = dict(tags)
                 pipeline_state["paths"].setdefault(path, path)
+                pipeline_state["current"].setdefault(path, path)
                 if deferred and diff:
                     pipeline_state["tag_diffs"][path] = (
                         {key: tags.get(key, "") for key in diff}, diff)
@@ -278,15 +289,26 @@ def cmd_tags(args: CmdArgs) -> int:
             # With a target the plan holds the copies, so the backup keeps its
             # structure relative to the target - not to the untouched source.
             backup_root = target if target is not None else root
-            backup_folder = backup_files(backup_root, [path for path, _, _ in plan])
+            try:
+                backup_folder = backup_files(
+                    backup_root, [path for path, _, _ in plan], cancel)
+            except Cancelled:
+                message(i18n.t("task.cancelled"))
+                return 130
             if backup_folder is None:
                 message(i18n.t("task.backup.aborted"))
                 return 2
+        failed_paths: list[Path] = []
         try:
-            done_count, errors = apply_tag_plan(plan, cancel)
+            done_count, errors = apply_tag_plan(plan, cancel, failed_paths)
         except Cancelled:
             message(i18n.t("task.cancelled"))
             return 130
+        if pipeline_state is not None and failed_paths:
+            originals = pipeline_state.get("original_tags", {})
+            for path in failed_paths:
+                if path in originals:
+                    pipeline_state["tags"][path] = dict(originals[path])
 
     if args.apply and not deferred:
         changed = done_count

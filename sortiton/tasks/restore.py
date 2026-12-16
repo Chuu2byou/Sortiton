@@ -51,6 +51,24 @@ def _common_root(paths: list[Path]) -> Path:
         return paths[0].parent
 
 
+def _copy_unchanged(original: Path, copy: Path) -> bool:
+    """True when ``copy`` still holds the original file's content and tags.
+
+    Undoing tags rewrites the metadata container (for example FLAC padding),
+    so the bytes can differ even though the copy is semantically unchanged.
+    A same-size copy with identical parsed metadata is accepted then.
+    """
+    if same_content(original, copy):
+        return True
+    try:
+        if original.stat().st_size != copy.stat().st_size:
+            return False
+    except OSError:
+        return False
+    first, second = read_info(original), read_info(copy)
+    return (not first.error and not second.error and first == second)
+
+
 def _undo_step(step: dict) -> str:
     """Run one planned undo step."""
     try:
@@ -69,8 +87,7 @@ def _undo_step(step: dict) -> str:
                 message(i18n.t("restore.skip.changed", name=path.name,
                                fields=", ".join(sorted(changed))))
                 return "skipped"
-            if write_tags(path, step["values"]) is False:
-                raise RuntimeError(f"tags could not be written: {path.name}")
+            write_tags(path, step["values"])
             journal.record_tags(path, step["current"], step["values"])
             message(i18n.t("restore.ok.tags", name=path.name))
             return "done"
@@ -83,7 +100,7 @@ def _undo_step(step: dict) -> str:
             if not step["original"].is_file():
                 message(i18n.t("restore.skip.only_copy", name=copy.name))
                 return "skipped"
-            if not same_content(step["original"], copy):
+            if not _copy_unchanged(step["original"], copy):
                 message(i18n.t("restore.skip.modified", name=copy.name))
                 return "skipped"
             copy.unlink()
@@ -267,7 +284,12 @@ def cmd_restore(args: CmdArgs) -> int:
     if args.apply and steps:
         if getattr(args, "backup", False):
             changed_files = _step_files(steps)
-            backup_folder = backup_files(_common_root(changed_files), changed_files)
+            try:
+                backup_folder = backup_files(
+                    _common_root(changed_files), changed_files, cancel)
+            except Cancelled:
+                message(i18n.t("task.cancelled"))
+                return 130
             if backup_folder is None:
                 message(i18n.t("task.backup.aborted"))
                 return 2

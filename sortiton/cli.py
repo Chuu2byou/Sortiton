@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 import time
 
 from . import config, external, i18n, journal, output, redact, settings
@@ -25,6 +26,7 @@ TAG_WRITE_COMMANDS = frozenset({"tags", "all"})
 _PROGRESS_INTERVAL = 0.1
 _progress_last = 0.0
 _progress_open = False
+_progress_lock = threading.Lock()
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -67,27 +69,29 @@ def _build_parser() -> argparse.ArgumentParser:
 def console_progress(current: int, total: int, text: str = "") -> None:
     """Draw the progress line on stderr: throttled, ended with a newline."""
     global _progress_last, _progress_open
-    now = time.monotonic()
-    at_end = total <= 0 or current >= total
-    if not at_end and now - _progress_last < _PROGRESS_INTERVAL:
-        return
-    _progress_last = now
-    sys.stderr.write(f"\r  {current}/{total}  {text}")
-    if at_end:
-        sys.stderr.write("\n")
-        _progress_open = False
-    else:
-        _progress_open = True
-    sys.stderr.flush()
+    with _progress_lock:
+        now = time.monotonic()
+        at_end = total <= 0 or current >= total
+        if not at_end and now - _progress_last < _PROGRESS_INTERVAL:
+            return
+        _progress_last = now
+        sys.stderr.write(f"\r  {current}/{total}  {text}")
+        if at_end:
+            sys.stderr.write("\n")
+            _progress_open = False
+        else:
+            _progress_open = True
+        sys.stderr.flush()
 
 
 def _end_progress() -> None:
     """Close a progress line that the sink left open."""
     global _progress_open
-    if _progress_open:
-        sys.stderr.write("\n")
-        sys.stderr.flush()
-        _progress_open = False
+    with _progress_lock:
+        if _progress_open:
+            sys.stderr.write("\n")
+            sys.stderr.flush()
+            _progress_open = False
 
 
 def main() -> int:

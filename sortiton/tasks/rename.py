@@ -36,8 +36,19 @@ def cmd_rename(args: CmdArgs) -> int:
         message(i18n.t("task.label.copy_target", value=target))
     message()
 
-    files = list(iter_audio(root))
-    total = len(files)
+    pipeline_state = getattr(args, "pipeline_state", None)
+    reuse = (pipeline_state is not None
+             and pipeline_state.get("files") is not None and target is None)
+    if reuse:
+        files = list(pipeline_state["files"])
+        total = len(files)
+        unreadable: list[Path] = list(pipeline_state.get("unreadable", []))
+        tags_list: list[dict] | None = None
+    else:
+        files = list(iter_audio(root))
+        total = len(files)
+        unreadable = []
+        tags_list = None
 
     copied = 0
     copy_mapping: dict[Path, Path] = {}
@@ -57,13 +68,13 @@ def cmd_rename(args: CmdArgs) -> int:
             total = len(files)
             message()
 
-    try:
-        unreadable: list[Path] = []
-        tags_list = probe_many(files, report=lambda i, name: progress(i, total, name),
-                               cancel=cancel, unreadable=unreadable)
-    except Cancelled:
-        message(i18n.t("task.cancelled"))
-        return 130
+    if not reuse:
+        try:
+            tags_list = probe_many(files, report=lambda i, name: progress(i, total, name),
+                                   cancel=cancel, unreadable=unreadable)
+        except Cancelled:
+            message(i18n.t("task.cancelled"))
+            return 130
 
     used: set[str] = set()
     renamed = 0
@@ -73,28 +84,35 @@ def cmd_rename(args: CmdArgs) -> int:
         message(i18n.t("task.error.unreadable", name=path.name))
     done = 0
     bad = set(unreadable)
-    pipeline_state = getattr(args, "pipeline_state", None)
     reverse_mapping = {copy: source for source, copy in copy_mapping.items()}
 
     try:
-        for index, (path, tags) in enumerate(zip(files, tags_list), start=1):
+        pairs = ((path, None) for path in files) if reuse else zip(files, tags_list)
+        for index, (path, tags) in enumerate(pairs, start=1):
             cancel.check()
             progress(index, total, path.name)
             if path in bad:
                 continue
-            if pipeline_state is not None:
+            current_path = path
+            if reuse:
+                tags = pipeline_state["tags"].get(path)
+                if tags is None:
+                    continue
+                current_path = pipeline_state.get("current", {}).get(path, path)
+            elif pipeline_state is not None:
                 tags = pipeline_state["tags"].get(path, tags)
             base = build_name(tags, path.stem, args.pattern)
             source_path = reverse_mapping.get(path, path)
             copy_base = copy_mapping.get(source_path)
-            name_parent = copy_base.parent if copy_base is not None else path.parent
+            name_parent = (copy_base.parent if copy_base is not None
+                           else current_path.parent)
             candidate = name_parent / f"{base}{path.suffix}"
 
             final = candidate
-            if str(candidate) != str(path):
-                ignore = copy_base if copy_base is not None else path
+            if str(candidate) != str(current_path):
+                ignore = copy_base if copy_base is not None else current_path
                 final = free_target(candidate, used, ignore=ignore)
-            comparison_path = copy_base if copy_base is not None else path
+            comparison_path = copy_base if copy_base is not None else current_path
             needs_rename = str(final) != str(comparison_path)
             if needs_rename:
                 renamed += 1
@@ -102,27 +120,34 @@ def cmd_rename(args: CmdArgs) -> int:
                 skipped += 1
 
             if needs_rename:
-                report_plan("rename", source=path, target=final)
+                report_plan("rename", source=current_path, target=final)
 
             if not needs_rename:
                 if pipeline_state is not None:
-                    pipeline_state["paths"][path] = path
+                    pipeline_state["paths"][path] = current_path
                 continue
-            if pipeline_state is not None:
-                pipeline_state["paths"][path] = final
             if args.apply and not deferred:
                 try:
-                    _no_clobber_move(path, final)
-                    journal.record_move("rename", path, final)
+                    _no_clobber_move(current_path, final)
+                    journal.record_move("rename", current_path, final)
                     done += 1
-                    message(f"  OK: '{path.name}'  ->  '{final.name}'")
+                    message(f"  OK: '{current_path.name}'  ->  '{final.name}'")
+                    if pipeline_state is not None:
+                        pipeline_state["paths"][path] = final
+                        pipeline_state["current"][path] = final
                 except Exception as error:
-                    journal.record_failure("rename", error, source=str(path),
+                    journal.record_failure("rename", error, source=str(current_path),
                                            target=str(final))
                     errors += 1
-                    message(i18n.t("task.error.file", name=path.name, error=error))
+                    message(i18n.t("task.error.file", name=current_path.name,
+                                   error=error))
+                    if pipeline_state is not None:
+                        pipeline_state["paths"][path] = current_path
+                        pipeline_state["current"][path] = current_path
             else:
-                message(f"  '{path.name}'  ->  '{final.name}'")
+                if pipeline_state is not None:
+                    pipeline_state["paths"][path] = final
+                message(f"  '{current_path.name}'  ->  '{final.name}'")
     except Cancelled:
         message(i18n.t("task.cancelled"))
         return 130

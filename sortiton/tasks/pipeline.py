@@ -30,9 +30,12 @@ def _pipeline_steps(args: CmdArgs) -> list[Step]:
     copy_mode = not getattr(args, "move", False)
     # Preview always needs the planned state. In copy mode the copies only
     # exist after sort, so writes are deferred to the copies in the target.
+    # Every mode shares one scan/probe result across the three stages.
     defer_writes = bool(args.apply and copy_mode)
-    pipeline_state = ({"tags": {}, "paths": {}, "tag_diffs": {}}
-                      if not args.apply or copy_mode else None)
+    pipeline_state = {
+        "tags": {}, "paths": {}, "tag_diffs": {}, "original_tags": {},
+        "current": {}, "files": [], "unreadable": [],
+    }
 
     def stage(**values) -> SimpleNamespace:
         """Arguments for a stage: shared values plus stage-specific ones."""

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .. import i18n
-from ..cancel import NO_CANCEL
+from ..cancel import NO_CANCEL, Cancelled
 from ..files import iter_audio
 from ..output import message, progress, report_stats, require_run_context
 from ..tags import probe_many
@@ -21,14 +21,19 @@ def cmd_scan(args: CmdArgs) -> int:
         message(i18n.t("task.error.folder", path=root))
         return 2
 
-    files: list[Path] = []
-    for path in iter_audio(root):
-        cancel.check()
-        files.append(path)
-    total = len(files)
-    unreadable: list[Path] = []
-    tags_list = probe_many(files, report=lambda i, name: progress(i, total, name),
-                           cancel=cancel, unreadable=unreadable)
+    try:
+        files: list[Path] = []
+        for path in iter_audio(root):
+            cancel.check()
+            files.append(path)
+        total = len(files)
+        unreadable: list[Path] = []
+        tags_list = probe_many(files,
+                               report=lambda i, name: progress(i, total, name),
+                               cancel=cancel, unreadable=unreadable)
+    except Cancelled:
+        message(i18n.t("task.cancelled"))
+        return 130
 
     albums: set[tuple[str, str]] = set()
     artists: set[str] = set()

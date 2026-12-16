@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config, i18n
+from .cancel import NO_CANCEL, Cancelled
 from .fileops import copy_new
 from .output import message, progress
 
@@ -110,8 +111,14 @@ def _relative_target(root: Path, path: Path, used: set[str]) -> Path:
     return candidate
 
 
-def backup_files(root: Path, paths: list[Path]) -> Path | None:
-    """Copy the files that are about to change into a fresh backup folder."""
+def backup_files(root: Path, paths: list[Path], cancel=None) -> Path | None:
+    """Copy the files that are about to change into a fresh backup folder.
+
+    Raises :class:`Cancelled` when ``cancel`` was set; the incomplete backup
+    is retired then so restore never mistakes it for a complete one.
+    """
+    cancel = cancel or NO_CANCEL
+    cancel.check()
     unique_paths = []
     seen_paths = set()
     for path in paths:
@@ -152,10 +159,16 @@ def backup_files(root: Path, paths: list[Path]) -> Path | None:
     used: set[str] = set()
     for index, path in enumerate(paths, start=1):
         try:
+            cancel.check()
             target = folder / _relative_target(root, path, used)
             target.parent.mkdir(parents=True, exist_ok=True)
             copy_new(path, target)
             copied += 1
+        except Cancelled:
+            retired = _retire_incomplete(folder)
+            message(i18n.t("task.backup.incomplete", path=retired))
+            prune_backups()
+            raise
         except OSError as error:
             failed = True
             message(i18n.t("task.backup.file_error", name=path.name, error=error))
@@ -168,7 +181,13 @@ def backup_files(root: Path, paths: list[Path]) -> Path | None:
         return None
 
     try:
+        cancel.check()
         (folder / _COMPLETE).write_text("complete\n", encoding="utf-8")
+    except Cancelled:
+        retired = _retire_incomplete(folder)
+        message(i18n.t("task.backup.incomplete", path=retired))
+        prune_backups()
+        raise
     except OSError as error:
         message(i18n.t("task.backup.failed", path=folder, error=error))
         retired = _retire_incomplete(folder)
