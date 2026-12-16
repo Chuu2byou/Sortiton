@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import configparser
-import importlib
 import re
 import threading
 from dataclasses import dataclass
@@ -103,54 +102,155 @@ def _set_custom_rules(rules: CustomRules) -> None:
         _CUSTOM = rules
 
 
+#: Characters that turn the preceding atom into a repetition.
+_QUANTIFIER_CHARS = frozenset("*+?{")
+
+#: Group prefixes that only change how a group is matched, not what it is.
+_GROUP_PREFIXES = ("?:", "?=", "?!", "?<=", "?<!", "?P<", "?>", "?P=")
+
+#: Escapes that stand for a character class instead of a literal character.
+_CLASS_ESCAPES = frozenset("dDwWsSbBAZz0123456789")
+
+
+def _parse_regex(pattern: str) -> list[list[tuple]]:
+    """Split a pattern into ``(kind, value)`` nodes; raises ``ValueError``.
+
+    The pattern is tokenised here instead of through ``re``'s private parse
+    tree, so the safety check keeps working when CPython reshuffles
+    ``re._parser``.
+    """
+    pos = 0
+    length = len(pattern)
+
+    def parse_atom() -> tuple:
+        nonlocal pos
+        char = pattern[pos]
+        if char == "\\":
+            if pos + 1 >= length:
+                raise ValueError("trailing backslash")
+            escaped = pattern[pos + 1]
+            pos += 2
+            literal = "" if escaped in _CLASS_ESCAPES else escaped
+            return ("atom", literal)
+        if char == "[":
+            pos += 1
+            if pos < length and pattern[pos] == "^":
+                pos += 1
+            if pos < length and pattern[pos] == "]":
+                pos += 1
+            while pos < length and pattern[pos] != "]":
+                pos += 2 if pattern[pos] == "\\" else 1
+            if pos >= length:
+                raise ValueError("unterminated character class")
+            pos += 1
+            return ("atom", "")
+        if char == "(":
+            pos += 1
+            for prefix in _GROUP_PREFIXES:
+                if pattern.startswith(prefix, pos):
+                    pos += len(prefix)
+                    if prefix == "?P<":
+                        end = pattern.find(">", pos)
+                        if end < 0:
+                            raise ValueError("unterminated group name")
+                        pos = end + 1
+                    break
+            alternatives = parse_alternatives(")")
+            if pos >= length:
+                raise ValueError("unterminated group")
+            pos += 1
+            return ("group", alternatives)
+        pos += 1
+        return ("atom", char)
+
+    def parse_quantifier(atom: tuple) -> tuple:
+        nonlocal pos
+        if pos >= length or pattern[pos] not in _QUANTIFIER_CHARS:
+            return atom
+        if pattern[pos] == "{":
+            end = pattern.find("}", pos)
+            if end < 0 or not re.fullmatch(r"\d*(,\d*)?", pattern[pos + 1:end]):
+                return atom
+            pos = end + 1
+        else:
+            pos += 1
+        if pos < length and pattern[pos] in "?+":
+            pos += 1
+        return ("repeat", atom)
+
+    def parse_alternatives(stop: str) -> list[list[tuple]]:
+        nonlocal pos
+        alternatives: list[list[tuple]] = [[]]
+        while pos < length and pattern[pos] not in stop:
+            if pattern[pos] == "|":
+                pos += 1
+                alternatives.append([])
+                continue
+            alternatives[-1].append(parse_quantifier(parse_atom()))
+        return alternatives
+
+    alternatives = parse_alternatives("")
+    if pos < length:
+        raise ValueError("unbalanced pattern")
+    return alternatives
+
+
+def _contains_repeat(node: tuple) -> bool:
+    """True when the node repeats anywhere inside itself."""
+    if node[0] == "repeat":
+        return True
+    if node[0] == "group":
+        return any(_contains_repeat(child) for sequence in node[1] for child in sequence)
+    return False
+
+
+def _literal_prefix(sequence: list[tuple]) -> str:
+    """Literal text a sequence starts with; empty when it starts with a class."""
+    text = []
+    for node in sequence:
+        if node[0] != "atom" or not node[1]:
+            break
+        text.append(node[1])
+    return "".join(text)
+
+
+def _overlapping(node: tuple) -> bool:
+    """True when a group's alternatives share a literal prefix."""
+    if node[0] != "group":
+        return False
+    prefixes = [_literal_prefix(sequence) for sequence in node[1]]
+    for index, first in enumerate(prefixes):
+        for second in prefixes[index + 1:]:
+            if not first or not second:
+                continue
+            if first.startswith(second) or second.startswith(first):
+                return True
+    return False
+
+
+def _risky(alternatives: list[list[tuple]]) -> bool:
+    for sequence in alternatives:
+        for node in sequence:
+            if node[0] == "repeat" and (_contains_repeat(node[1])
+                                        or _overlapping(node[1])):
+                return True
+            if node[0] == "group" and _risky(node[1]):
+                return True
+    return False
+
+
 def _regex_risk(pattern: str) -> bool:
-    """Reject the classic catastrophic-backtracking shapes."""
+    """Reject the classic catastrophic-backtracking shapes.
+
+    Rejected are a quantifier around something that already repeats
+    (``(a+)+``) and a quantifier around alternatives that share a prefix
+    (``(a|ab)+``).  A plain alternation such as ``(feat\\.|ft\\.)+`` is
+    unambiguous and stays allowed.
+    """
     try:
-        constants = importlib.import_module("re._constants")
-        parser = importlib.import_module("re._parser")
-        tree = parser.parse(pattern, 0)
-    except (ImportError, re.error):
+        return _risky(_parse_regex(pattern))
+    except ValueError:
         return False
-
-    repeats = {getattr(constants, "MAX_REPEAT", None),
-               getattr(constants, "MIN_REPEAT", None)}
-    possessive = getattr(constants, "POSSESSIVE_REPEAT", None)
-    if possessive is not None:
-        repeats.add(possessive)
-    repeats.discard(None)
-    branch_op = getattr(constants, "BRANCH", None)
-    subpattern_op = getattr(constants, "SUBPATTERN", None)
-    groupref_op = getattr(constants, "GROUPREF_EXISTS", None)
-    assert_ops = (getattr(constants, "ASSERT", None),
-                  getattr(constants, "ASSERT_NOT", None))
-
-    def walk(items, inside_repeat: bool) -> bool:
-        for op, argument in items:
-            if op in repeats:
-                body = argument[2]
-                if inside_repeat or any(child_op is branch_op
-                                        for child_op, _ in body):
-                    return True
-                if walk(body, True):
-                    return True
-            elif op is subpattern_op:
-                if walk(argument[3], inside_repeat):
-                    return True
-            elif op is branch_op:
-                if inside_repeat:
-                    return True
-                for branch in argument[1]:
-                    if walk(branch, inside_repeat):
-                        return True
-            elif op is groupref_op:
-                if walk(argument[2], inside_repeat) or walk(argument[3], inside_repeat):
-                    return True
-            elif op in assert_ops:
-                if walk(argument[1], inside_repeat):
-                    return True
-        return False
-
-    return walk(tree, False)
 
 
 def _artist_key_pattern(key: str) -> re.Pattern:

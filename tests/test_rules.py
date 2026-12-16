@@ -118,10 +118,10 @@ def test_separator_and_protected_order() -> None:
 
 
 def test_unsafe_regex_rules_are_rejected() -> None:
-    """Reject nested/alternating quantifiers and patterns that are too long."""
+    """Reject nested/overlapping quantifiers and patterns that are too long."""
     text = ("[Artist Regex]\n"
             "(a+)+$ = nested\n"
-            "(ab|cd)+$ = alternating\n"
+            "(a|ab)+$ = overlapping\n"
             + "a" * 501 + " = too_long\n"
             "safe = done\n")
     parsed, warnings = rules.parse_custom_rules(text)
@@ -131,3 +131,15 @@ def test_unsafe_regex_rules_are_rejected() -> None:
     check("all three unsafe rules were reported", len(warnings) == 3, str(warnings))
     check("the safe rule is the expected one",
           parsed.regex[0][0].pattern == "safe", parsed.regex[0][0].pattern)
+
+
+def test_unambiguous_alternation_is_not_flagged() -> None:
+    """``(ab|cd)+`` and ``(feat\\.|ft\\.)+`` cannot backtrack catastrophically."""
+    text = ("[Artist Regex]\n"
+            "(ab|cd)+$ = disjoint\n"
+            "(feat\\.|ft\\.)+ = feat\n")
+    parsed, warnings = rules.parse_custom_rules(text)
+
+    check("both rules were loaded", len(parsed.regex) == 2,
+          str([pattern.pattern for pattern, _ in parsed.regex]))
+    check("no warning was raised", not warnings, str(warnings))
