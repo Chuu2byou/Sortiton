@@ -14,12 +14,12 @@ from ..config import COPY_WORKERS
 from ..core_features import core_feature
 from ..fileops import copy_new, move_no_clobber
 from ..files import free_target
-from ..output import message, progress, submit_with_context
+from ..output import (SUMMARY_LINE as _SUMMARY_LINE, message, progress,
+                      submit_with_context, summary_box)
 from ..paths import PathProblem, check_core_paths
 
 CmdArgs = argparse.Namespace | SimpleNamespace
 
-_SUMMARY_LINE = "=" * 62
 _STEP_LINE = "#" * 62
 
 
@@ -62,14 +62,8 @@ def _target_name(target: Path, path: Path) -> str:
 def _finish(key: str, fields: dict, *, changed: int, errors: int, applied: bool,
             hint: str = "task.hint.apply_run") -> None:
     """Close a run: the summary block every command ends with."""
-    message()
-    message(_SUMMARY_LINE)
-    message(i18n.t(key, **fields))
-    if errors:
-        message(i18n.t("task.error.count", count=errors))
-    if not applied and changed:
-        message(i18n.t(hint))
-    message(_SUMMARY_LINE)
+    summary_box(i18n.t(key, **fields), errors=errors,
+                hint=i18n.t(hint) if not applied and changed else "")
 
 
 def _copy_tree(files: list[Path], root: Path, target: Path, apply: bool,

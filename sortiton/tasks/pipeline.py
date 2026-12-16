@@ -9,8 +9,8 @@ from typing import Callable
 from .. import i18n
 from ..cancel import NO_CANCEL
 from ..output import (banner, clear_stats, current_run_context, message,
-                      report_stats, require_run_context)
-from .common import CmdArgs, _STEP_LINE, _SUMMARY_LINE, _check_task_paths
+                      report_stats, require_run_context, summary_box)
+from .common import CmdArgs, _STEP_LINE, _check_task_paths
 from .rename import cmd_rename
 from .sort import cmd_sort
 from .tags import cmd_tags
@@ -78,13 +78,9 @@ def cmd_all(args: CmdArgs) -> int:
             return rc
         step_rc = max(step_rc, rc)
 
-    message()
-    message(_SUMMARY_LINE)
     mode = i18n.t("task.mode.applied") if args.apply else i18n.t("task.mode.preview")
-    message(i18n.t("task.all.done", mode=mode))
-    if not args.apply:
-        message(i18n.t("task.hint.apply_run"))
-    message(_SUMMARY_LINE)
+    summary_box(i18n.t("task.all.done", mode=mode),
+                hint="" if args.apply else i18n.t("task.hint.apply_run"))
 
     context = current_run_context()
     assert context is not None

@@ -19,6 +19,9 @@ from .config import (JOURNAL_SUFFIX, LATEST_LOG_NAME, LOG_KEEP,
                      LOG_PREFIX, MUTAGEN_AVAILABLE, READ_WORKERS, WRITE_WORKERS)
 from .files import open_new
 
+#: Horizontal rule around headers and summaries.
+SUMMARY_LINE = "=" * 62
+
 _log_file = None
 _log_path: Path | None = None
 _log_lock = threading.Lock()
@@ -139,7 +142,7 @@ def _emit(sink, *args) -> None:
 
 
 def message(text: str = "") -> None:
-    """Write a line to the console/GUI and always into the log file."""
+    """Write a line to the console/GUI and, unless disabled, into the log file."""
     line = str(text)
     context = current_run_context()
     if context is None or context.log_to_file:
@@ -307,9 +310,20 @@ def _prune_old_logs(keep: int = LOG_KEEP) -> None:
 def banner(title: str, preview: bool) -> None:
     """Print the boxed header of a run."""
     mode = i18n.t("log.mode.preview") if preview else i18n.t("log.mode.live")
-    line = "=" * 62
     message()
-    message(line)
+    message(SUMMARY_LINE)
     message(f"  {title}")
     message(i18n.t("log.mode_line", mode=mode))
-    message(line)
+    message(SUMMARY_LINE)
+
+
+def summary_box(summary: str, *, errors: int = 0, hint: str = "") -> None:
+    """Close a run with the boxed summary every command ends with."""
+    message()
+    message(SUMMARY_LINE)
+    message(summary)
+    if errors:
+        message(i18n.t("task.error.count", count=errors))
+    if hint:
+        message(hint)
+    message(SUMMARY_LINE)

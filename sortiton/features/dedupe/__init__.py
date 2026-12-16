@@ -279,15 +279,10 @@ def cmd_dedupe(args: CmdArgs) -> int:
 
 def _finish(changed: int, total: int, groups: int, errors: int, args: CmdArgs) -> None:
     """Close the run with the same boxed summary as the classic tasks."""
-    line = "=" * 62
-    output.message()
-    output.message(line)
-    output.message(i18n.t("dedupe.done", changed=changed, total=total, groups=groups))
-    if errors:
-        output.message(i18n.t("task.error.count", count=errors))
-    if not args.apply and changed:
-        output.message(i18n.t("dedupe.hint.apply"))
-    output.message(line)
+    output.summary_box(
+        i18n.t("dedupe.done", changed=changed, total=total, groups=groups),
+        errors=errors,
+        hint=i18n.t("dedupe.hint.apply") if not args.apply and changed else "")
 
 
 FEATURE = Feature(

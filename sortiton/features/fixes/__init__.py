@@ -226,15 +226,10 @@ def _write(action: _Action) -> None:
 
 def _finish(changed: int, skipped: int, total: int, errors: int, args: CmdArgs) -> None:
     """Close the run with the boxed summary every command ends with."""
-    line = "=" * 62
-    output.message()
-    output.message(line)
-    output.message(i18n.t("fixes.done", changed=changed, skipped=skipped, total=total))
-    if errors:
-        output.message(i18n.t("task.error.count", count=errors))
-    if not args.apply and changed:
-        output.message(i18n.t("fixes.hint.apply"))
-    output.message(line)
+    output.summary_box(
+        i18n.t("fixes.done", changed=changed, skipped=skipped, total=total),
+        errors=errors,
+        hint=i18n.t("fixes.hint.apply") if not args.apply and changed else "")
 
 
 def _report(rows: list[parse.FixRow], changed: int, skipped: int, errors: int,

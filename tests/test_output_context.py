@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Thread
 from types import SimpleNamespace
 
-from sortiton import output, tasks
+from sortiton import i18n, output, tasks
 
 
 def test_run_context_isolates_overlapping_runs():
@@ -135,6 +135,19 @@ def test_task_checks_for_a_context_before_touching_files(tmp_path):
     thread.join()
     assert errors and "RunContext" in errors[0]
     assert list(tmp_path.iterdir()) == []
+
+
+def test_summary_box_formats_errors_and_optional_hint():
+    lines: list[str] = []
+    context = output.RunContext(logger=lines.append, log_to_file=False)
+
+    context.execute(lambda: output.summary_box("Fertig", errors=2, hint="Hinweis"))
+    assert lines == ["", "=" * 62, "Fertig",
+                     i18n.t("task.error.count", count=2), "Hinweis", "=" * 62]
+
+    lines.clear()
+    context.execute(lambda: output.summary_box("Fertig"))
+    assert lines == ["", "=" * 62, "Fertig", "=" * 62]
 
 
 def test_non_logging_sink_failures_do_not_abort_run():
