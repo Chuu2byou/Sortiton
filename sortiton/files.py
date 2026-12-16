@@ -10,11 +10,24 @@ from pathlib import Path
 
 from . import i18n
 from .config import (AUDIO_EXTENSIONS, FALLBACK_ARTIST, INVALID_CHARS, INVISIBLE,
-                     MAX_NAME_LENGTH)
+                     MAX_NAME_BYTES)
+
+
+def _truncate_bytes(name: str, limit: int) -> str:
+    """Cut ``name`` to at most ``limit`` UTF-8 bytes without splitting a character."""
+    encoded = name.encode("utf-8")
+    if len(encoded) <= limit:
+        return name
+    return encoded[:limit].decode("utf-8", "ignore").rstrip(" .")
 
 
 def safe_name(name: str) -> str:
-    """Make a file/folder name safe (sync friendly, length limited)."""
+    """Make a file/folder name safe (sync friendly, length limited).
+
+    The limit counts UTF-8 bytes, because that is what the file system
+    enforces: 120 CJK characters are 360 bytes and would be rejected with
+    ``ENAMETOOLONG`` even though the character count looks harmless.
+    """
     if not name:
         return "_"
     name = INVISIBLE.sub("", name)
@@ -22,9 +35,8 @@ def safe_name(name: str) -> str:
     name = name.strip().rstrip(".").strip()
     if not name:
         return "_"
-    if len(name) > MAX_NAME_LENGTH:
-        name = name[:MAX_NAME_LENGTH].rstrip(" .")
-    return name
+    name = _truncate_bytes(name, MAX_NAME_BYTES)
+    return name or "_"
 
 
 def build_name(tags: dict, file_base: str, pattern: str) -> str:

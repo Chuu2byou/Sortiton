@@ -129,7 +129,9 @@ AUDIO_EXTENSIONS = {
 READ_EXTENSIONS = AUDIO_EXTENSIONS | {".oga", ".mp4", ".aiff", ".aif"}
 
 FALLBACK_ARTIST = "_Unknown"
-MAX_NAME_LENGTH = 120
+#: Longest file/folder name in *bytes*: the file systems limit bytes, not
+#: characters, so a name of 120 CJK characters (360 bytes) would fail.
+MAX_NAME_BYTES = 200
 
 READ_WORKERS = min(8, os.cpu_count() or 4)
 MUTAGEN_AVAILABLE = importlib.util.find_spec("mutagen") is not None

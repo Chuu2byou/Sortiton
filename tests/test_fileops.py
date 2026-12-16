@@ -21,10 +21,24 @@ def test_build_name_keeps_placeholders_in_tag_values_literal() -> None:
     check("placeholders inside a tag stay literal",
           name == "A - 100% %track%", name)
 
-    # Truncation at MAX_NAME_LENGTH must not leave a trailing period.
-    chopped = files.safe_name("x" * (files.MAX_NAME_LENGTH - 1) + "." + "y" * 10)
+    # Truncation at MAX_NAME_BYTES must not leave a trailing period.
+    chopped = files.safe_name("x" * (files.MAX_NAME_BYTES - 1) + "." + "y" * 10)
     check("a truncated name does not end in a dot",
           not chopped.endswith("."), repr(chopped[-5:]))
+
+
+def test_safe_name_limits_utf8_bytes_not_characters() -> None:
+    """A CJK name is cut by bytes, so the file system accepts it."""
+    name = files.safe_name("漢" * 200)
+    check("the name fits the byte limit",
+          len(name.encode("utf-8")) <= files.MAX_NAME_BYTES,
+          str(len(name.encode("utf-8"))))
+    check("no character was split", "\ufffd" not in name, name)
+    check("the name is not empty", bool(name), name)
+
+    # A name that already fits stays untouched.
+    short = "漢" * 10
+    check("a short name is unchanged", files.safe_name(short) == short)
 
 
 def test_file_names_cannot_escape_the_folder() -> None:

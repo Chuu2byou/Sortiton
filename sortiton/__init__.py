@@ -15,7 +15,7 @@ __version__ = "2.0.0"
 _EXPORTS: dict[str, str] = {
     "AUDIO_EXTENSIONS": "config",
     "FALLBACK_ARTIST": "config",
-    "MAX_NAME_LENGTH": "config",
+    "MAX_NAME_BYTES": "config",
     "MUTAGEN_AVAILABLE": "config",
     "build_name": "files",
     "free_path": "files",
