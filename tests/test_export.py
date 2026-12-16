@@ -762,6 +762,52 @@ def test_export_without_manifest_deletes_nothing() -> None:
                   _unchanged(out, files))
 
 
+def test_export_manifest_is_atomic_and_reports_commit() -> None:
+    """A failed manifest write keeps the old manifest; old reports survive until commit."""
+    import unittest.mock as mock
+
+    from sortiton.features import export as export_feature
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        old_report = out / "01_zusammenfassung.md"
+        old_report.write_text("alt\n", encoding="utf-8")
+        stale = out / "tracks_part99.tsv"
+        stale.write_text("stale\n", encoding="utf-8")
+        manifest = out / export_feature.MANIFEST_NAME
+        manifest.write_text(json.dumps({
+            "version": 1, "files": ["01_zusammenfassung.md", "tracks_part99.tsv"],
+        }), encoding="utf-8")
+
+        with mock.patch("sortiton.fileops.os.replace", side_effect=OSError("kaputt")):
+            export_feature._write_manifest(out, ["x.txt"])
+        check("a failed write keeps the old manifest",
+              json.loads(manifest.read_text(encoding="utf-8"))["files"]
+              == ["01_zusammenfassung.md", "tracks_part99.tsv"],
+              manifest.read_text(encoding="utf-8"))
+        check("no temporary manifest file is left behind",
+              sorted(path.name for path in out.iterdir())
+              == [".sortiton-export.json", "01_zusammenfassung.md",
+                  "tracks_part99.tsv"],
+              str(sorted(path.name for path in out.iterdir())))
+
+        writer = export_feature._Output(out)
+        writer.write("01_zusammenfassung.md", "neu\n")
+        writer.write("tracks_part01.tsv", "neu\n")
+        check("an owned report is replaced atomically",
+              old_report.read_text(encoding="utf-8") == "neu\n")
+        check("stale reports survive until commit", stale.is_file())
+        during = json.loads(manifest.read_text(encoding="utf-8"))["files"]
+        check("the manifest lists old and new files while writing",
+              set(during) == {"01_zusammenfassung.md", "tracks_part99.tsv",
+                              "tracks_part01.tsv"}, str(during))
+        writer.commit()
+        check("commit removes superseded reports", not stale.exists())
+        check("commit writes the final manifest in claim order",
+              json.loads(manifest.read_text(encoding="utf-8"))["files"]
+              == ["01_zusammenfassung.md", "tracks_part01.tsv"])
+
+
 def test_fingerprint_cache_rejects_invalid_entries() -> None:
     """Lists and invalid types in the cache must not crash export.
 

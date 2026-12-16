@@ -9,6 +9,7 @@ from pathlib import Path
 from ... import config, external, i18n, output, rules
 from ...cancel import NO_CANCEL, Cancelled
 from ...config import READ_WORKERS
+from ...fileops import atomic_write_text
 from ...files import canonical_path, free_path
 from ...paths import PathProblem
 from ..base import (CmdArgs, Feature, Option, Requirement, resolve_args,
@@ -53,30 +54,13 @@ def _read_manifest(outdir: Path) -> list[str]:
 
 
 def _write_manifest(outdir: Path, names: list[str]) -> None:
-    """Write the manifest for files created so far in this run."""
+    """Write the manifest atomically, so a crash cannot corrupt it."""
     try:
-        (outdir / MANIFEST_NAME).write_text(
-            json.dumps({"version": 1, "files": names}, ensure_ascii=False) + "\n",
-            encoding="utf-8")
+        atomic_write_text(
+            outdir / MANIFEST_NAME,
+            json.dumps({"version": 1, "files": names}, ensure_ascii=False) + "\n")
     except OSError:
         pass
-
-
-def _clear_reports(outdir: Path) -> list[str]:
-    """Remove only reports listed in the old manifest.
-
-    If the manifest is missing or unreadable, leave every file untouched,
-    including a user TSV that happens to have a report-like name. Return the
-    (still empty) list of files created in this run.
-    """
-    old = _read_manifest(outdir)
-    for name in old:
-        try:
-            (outdir / name).unlink(missing_ok=True)
-        except OSError:
-            pass
-    _write_manifest(outdir, [])
-    return []
 
 
 class _Output:
@@ -88,31 +72,55 @@ class _Output:
 
     Record the name in the manifest *before* writing: if the run stops midway,
     the partial file is treated as ours and cleaned up next time instead of
-    being left behind as an unknown file.
+    being left behind as an unknown file. Old reports stay on disk until
+    :meth:`commit` succeeds, so a failed run never destroys the previous
+    report.
     """
 
     def __init__(self, outdir: Path) -> None:
         self.outdir = outdir
         self.names: list[str] = []
+        self._previous = _read_manifest(outdir)
+        self._owned = set(self._previous)
+
+    def _manifest_names(self) -> list[str]:
+        """Names that belong to Sortiton right now: new files plus old ones."""
+        leftovers = [name for name in self._previous if name not in self.names]
+        return [*self.names, *leftovers]
 
     def _claim(self, name: str) -> Path:
         """Return the target path for ``name``, choosing `` (2)`` if needed."""
         if name in self.names:
             return self.outdir / name
-        path = free_path(self.outdir / name)
+        if name in self._owned:
+            path = self.outdir / name
+        else:
+            path = free_path(self.outdir / name)
         self.names.append(path.name)
-        _write_manifest(self.outdir, self.names)
+        self._owned.add(path.name)
+        _write_manifest(self.outdir, self._manifest_names())
         return path
 
     def write(self, name: str, text: str) -> str:
-        """Write ``text`` and return the name actually used."""
+        """Write ``text`` atomically and return the name actually used."""
         path = self._claim(name)
-        path.write_text(text, encoding="utf-8")
+        atomic_write_text(path, text)
         return path.name
 
     def open(self, name: str):
         """Open ``name`` for writing (for line-by-line output)."""
         return self._claim(name).open("w", encoding="utf-8")
+
+    def commit(self) -> None:
+        """Remove superseded reports and store the final manifest."""
+        for name in self._previous:
+            if name in self.names:
+                continue
+            try:
+                (self.outdir / name).unlink(missing_ok=True)
+            except OSError:
+                pass
+        _write_manifest(self.outdir, self.names)
 
 
 def cmd_export(args: CmdArgs) -> int:
@@ -185,8 +193,6 @@ def cmd_export(args: CmdArgs) -> int:
                 except OSError:
                     pass
             return 1
-        # Clear owned reports and continue the output manifest.
-        _clear_reports(outdir)
         out = _Output(outdir)
 
         lang = args.report_lang or i18n.get_language()
@@ -217,6 +223,7 @@ def cmd_export(args: CmdArgs) -> int:
             with out.open("alle_tags.jsonl") as handle:
                 for rec in recs:
                     handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        out.commit()
     except Cancelled:
         output.message(i18n.t("task.cancelled"))
         output.message(i18n.t("export.cancelled", outdir=str(outdir.resolve())))
