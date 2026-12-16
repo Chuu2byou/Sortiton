@@ -70,6 +70,21 @@ def test_pool_submission_propagates_run_context():
     assert lines == ["worker"]
 
 
+def test_a_broken_logger_does_not_kill_the_run():
+    """A sink that raises must not abort the task that is writing output."""
+    def broken(_text):
+        raise RuntimeError("Signal source has been deleted")
+
+    context = output.RunContext(logger=broken)
+
+    def action():
+        output.message("still running")
+        output.progress(1, 2, "half")
+        return 0
+
+    assert context.execute(action).returncode == 0
+
+
 def test_legacy_sink_api_is_gone():
     for name in ("set_logger", "set_progress", "set_plan_sink",
                  "set_stats_sink", "last_stats", "default_run_context"):

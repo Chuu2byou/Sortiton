@@ -457,7 +457,7 @@ def test_log_prune_uses_the_real_timestamp() -> None:
         os.utime(base, ns=(1_000_000_000, 1_000_000_000))
         os.utime(later, ns=(2_000_000_000, 2_000_000_000))
 
-        with mock.patch.object(output, "LOG_DIR", logs):
+        with mock.patch.object(output, "_log_dir", lambda: logs):
             output._prune_old_logs(keep=1)
 
         check("the older log was removed", not base.exists())

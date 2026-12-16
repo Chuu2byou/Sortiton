@@ -145,10 +145,10 @@ def message(text: str = "") -> None:
     if context is None or context.log_to_file:
         _log_line(line)
     sink = context.logger if context is not None else None
-    if sink is not None:
-        sink(line)
-    else:
+    if sink is None:
         print(line, flush=True)
+    else:
+        _emit(sink, line)
 
 
 def progress(current: int, total: int, text: str = "") -> None:
@@ -209,15 +209,9 @@ def latest_log_file() -> Path | None:
     return _log_path
 
 
-LOG_DIR = config.current_paths().log_dir
-_DEFAULT_LOG_DIR = LOG_DIR
-
-
 def _log_dir() -> Path:
-    paths = config.selected_paths()
-    if paths is not None:
-        return paths.log_dir
-    return LOG_DIR if LOG_DIR != _DEFAULT_LOG_DIR else config.current_paths().log_dir
+    """Directory for the log files of the current run."""
+    return config.current_paths().log_dir
 
 
 def open_log_file(title: str = "") -> Path | None:
