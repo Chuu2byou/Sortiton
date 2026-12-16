@@ -49,8 +49,9 @@ def _content_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[t
 
     by_digest: dict[str, list[Path]] = defaultdict(list)
     pool = ThreadPoolExecutor(max_workers=READ_WORKERS)
-    futures = {pool.submit(content_digest, path): path
+    futures = {output.submit_with_context(pool, content_digest, path): path
                for group in candidates for path in group}
+    cancelled = False
     try:
         for future in as_completed(futures):
             cancel.check()
@@ -60,11 +61,12 @@ def _content_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[t
             except OSError as error:
                 errors.append((path, error))
     except Cancelled:
+        cancelled = True
         for future in futures:
             future.cancel()
         raise
     finally:
-        pool.shutdown(wait=True)
+        pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
 
     groups = [sorted(group, key=lambda path: str(path).casefold())
               for group in by_digest.values() if len(group) > 1]
@@ -95,7 +97,9 @@ def _tag_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[tuple
     by_key: dict[tuple[str, str, str, int], list[tuple[Path, object]]] = defaultdict(list)
     errors: list[tuple[Path, Exception]] = []
     pool = ThreadPoolExecutor(max_workers=READ_WORKERS)
-    futures = {pool.submit(_tag_key, path): path for path in files}
+    futures = {output.submit_with_context(pool, _tag_key, path): path
+               for path in files}
+    cancelled = False
     try:
         for future in as_completed(futures):
             cancel.check()
@@ -110,11 +114,12 @@ def _tag_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[tuple
             key, info = result
             by_key[key].append((path, info))
     except Cancelled:
+        cancelled = True
         for future in futures:
             future.cancel()
         raise
     finally:
-        pool.shutdown(wait=True)
+        pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
 
     groups: list[list[Path]] = []
     for entries in by_key.values():

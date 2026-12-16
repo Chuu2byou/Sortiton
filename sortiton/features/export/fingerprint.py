@@ -176,7 +176,7 @@ def compute_fingerprints(recs, root: Path, secs: int,
     failed = 0
     failed_paths = []
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures = [pool.submit(work, item) for item in todo]
+    futures = [output.submit_with_context(pool, work, item) for item in todo]
     cancelled = False
     try:
         for n, future in enumerate(as_completed(futures), 1):
