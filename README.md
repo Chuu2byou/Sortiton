@@ -72,6 +72,8 @@ Default: `%artist% - %title%`. `sortiton <command> --help` lists all options.
 - Empty target for `tags`/`rename`: change in place. With target: copy there,
   change only the copies.
 - `sort` and `all` require a target outside the source.
+- `all` without `--move` changes only the copies in the target; the source
+  keeps its names and tags. With `--move` the source is sorted away.
 - Target cannot be the source or a subfolder; a parent is allowed.
 - `SORTITON_FOLDER` and `SORTITON_TARGET` preset the GUI folders.
 

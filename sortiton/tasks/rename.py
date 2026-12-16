@@ -23,6 +23,7 @@ def cmd_rename(args: CmdArgs) -> int:
     """
     require_run_context()
     cancel = getattr(args, "cancel", NO_CANCEL)
+    deferred = bool(getattr(args, "defer_writes", False))
     if not _check_task_paths("rename", args.folder, getattr(args, "target", None)):
         return 2
     root = Path(args.folder).expanduser()
@@ -109,7 +110,7 @@ def cmd_rename(args: CmdArgs) -> int:
                 continue
             if pipeline_state is not None:
                 pipeline_state["paths"][path] = final
-            if args.apply:
+            if args.apply and not deferred:
                 try:
                     _no_clobber_move(path, final)
                     journal.record_move("rename", path, final)
@@ -126,7 +127,7 @@ def cmd_rename(args: CmdArgs) -> int:
         message(i18n.t("task.cancelled"))
         return 130
 
-    if args.apply:
+    if args.apply and not deferred:
         renamed = done
 
     if copied:

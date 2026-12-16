@@ -179,6 +179,54 @@ def test_all_preview_accounts_for_tag_changes_before_identical_check() -> None:
                 check("the cleaned copy is placed", expected[0].read_bytes() == b"cleaned")
 
 
+def test_all_copy_mode_cleans_only_the_copies() -> None:
+    """Copy mode leaves source names and tags alone; the copies are cleaned."""
+    from sortiton import output as out, tasks
+    from sortiton.tasks import rename, sort, tags as tag_tasks
+
+    def probe(paths, **_kwargs):
+        return [{"artist": "OldArtist", "album_artist": "", "album": "Album",
+                 "title": "Song", "genre": "", "track": "", "disc": "", "year": ""}
+                for _ in paths]
+
+    written: list[tuple[Path, dict]] = []
+
+    def write(path, diff):
+        written.append((Path(path), dict(diff)))
+        return True
+
+    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
+        source = Path(src)
+        target = Path(dst)
+        old = source / "old_name.mp3"
+        old.write_bytes(b"original-bytes")
+        args = SimpleNamespace(source=src, target=dst,
+                               pattern="%artist% - %title%", move=False,
+                               apply=True, backup=False)
+        context = out.RunContext()
+        with mock.patch.object(tag_tasks, "probe_many", side_effect=probe), \
+                mock.patch.object(rename, "probe_many", side_effect=probe), \
+                mock.patch.object(sort, "probe_many", side_effect=probe), \
+                mock.patch.object(tag_tasks, "clean_artist",
+                                  side_effect=lambda value, _rules:
+                                  "NewArtist" if value == "OldArtist" else value), \
+                mock.patch.object(tag_tasks, "write_tags", side_effect=write):
+            report = context.execute(lambda: tasks.cmd_all(args))
+
+        destination = target / "NewArtist" / "Album" / "NewArtist - Song.mp3"
+        check("copy-mode all succeeds", report.returncode == 0, str(report.returncode))
+        check("source keeps its name and content",
+              old.is_file() and old.read_bytes() == b"original-bytes"
+              and sorted(path.name for path in source.iterdir()) == ["old_name.mp3"],
+              str(sorted(path.name for path in source.iterdir())))
+        check("the cleaned copy is sorted into the target",
+              destination.is_file(), str(destination))
+        check("tags are written on the copy, never the source",
+              written == [(destination, {"artist": "NewArtist"})], str(written))
+        check("the run counts the cleaned copy",
+              report.stats["all"]["tags_changed"] == 1, str(report.stats))
+
+
 def test_stats_count_only_written_files() -> None:
     """A failed write counts as an error, not a change."""
     from sortiton import tasks

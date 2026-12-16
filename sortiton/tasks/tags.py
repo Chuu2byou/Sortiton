@@ -99,6 +99,57 @@ def _write_diff_csv(groups: dict[str, dict[tuple[str, str], list[Path]]],
     return len(rows)
 
 
+def apply_tag_plan(plan: list[tuple[Path, dict, dict]], cancel) -> tuple[int, int]:
+    """Write planned tag changes to ``plan``; returns (written, errors).
+
+    ``plan`` holds ``(path, before, diff)`` entries. Raises :class:`Cancelled`
+    after stopping the workers when the run is cancelled.
+    """
+    if not plan:
+        return 0, 0
+    changed = len(plan)
+    errors = 0
+    done_count = 0
+    message()
+    message(i18n.t("task.writing", count=changed))
+    lock = threading.Lock()
+
+    def store(path: Path, before: dict, diff: dict) -> None:
+        nonlocal done_count, errors
+        old = {key: before[key] for key in diff} if before else {}
+        try:
+            cancel.check()
+            if write_tags(path, diff) is False:
+                raise RuntimeError(f"tags could not be written: {path.name}")
+            journal.record_tags(path, old, diff)
+            with lock:
+                done_count += 1
+                message(i18n.t("task.ok", name=path.name))
+        except Cancelled:
+            raise
+        except Exception as error:
+            journal.record_failure("tags", error, path=str(path), before=old)
+            with lock:
+                errors += 1
+                message(i18n.t("task.error.file", name=path.name, error=error))
+
+    pool = ThreadPoolExecutor(max_workers=WRITE_WORKERS)
+    futures = [submit_with_context(pool, store, path, before, diff)
+               for path, before, diff in plan]
+    try:
+        for done, future in enumerate(as_completed(futures), start=1):
+            cancel.check()
+            future.result()
+            progress(done, changed, i18n.t("task.progress.writing"))
+    except Cancelled:
+        for future in futures:
+            future.cancel()
+        raise
+    finally:
+        pool.shutdown(wait=True)
+    return done_count, errors
+
+
 def cmd_tags(args: CmdArgs) -> int:
     """Clean the tags of every audio file below ``args.folder``.
 
@@ -108,6 +159,7 @@ def cmd_tags(args: CmdArgs) -> int:
     """
     require_run_context()
     cancel = getattr(args, "cancel", NO_CANCEL)
+    deferred = bool(getattr(args, "defer_writes", False))
     if not _check_task_paths("tags", args.folder, getattr(args, "target", None)):
         return 2
     root = Path(args.folder).expanduser()
@@ -174,11 +226,14 @@ def cmd_tags(args: CmdArgs) -> int:
                 "track":        _normalise_number(tags.get("track", ""), track_format),
                 "disc":         _normalise_number(tags.get("disc", ""), track_format),
             }
+            diff = {k: v for k, v in new.items() if v != tags.get(k, "")}
             pipeline_state = getattr(args, "pipeline_state", None)
             if pipeline_state is not None:
                 pipeline_state["tags"][path] = {**tags, **new}
                 pipeline_state["paths"].setdefault(path, path)
-            diff = {k: v for k, v in new.items() if v != tags.get(k, "")}
+                if deferred and diff:
+                    pipeline_state["tag_diffs"][path] = (
+                        {key: tags.get(key, "") for key in diff}, diff)
             if diff:
                 report_plan("tags", path=display_path,
                             changes={key: (tags.get(key, ""), value)
@@ -218,7 +273,7 @@ def cmd_tags(args: CmdArgs) -> int:
     backup_folder: Path | None = None
     done_count = 0
 
-    if args.apply and plan:
+    if args.apply and plan and not deferred:
         if getattr(args, "backup", False):
             # With a target the plan holds the copies, so the backup keeps its
             # structure relative to the target - not to the untouched source.
@@ -227,47 +282,13 @@ def cmd_tags(args: CmdArgs) -> int:
             if backup_folder is None:
                 message(i18n.t("task.backup.aborted"))
                 return 2
-
-        message()
-        message(i18n.t("task.writing", count=changed))
-        lock = threading.Lock()
-
-        def store(path: Path, before: dict, diff: dict) -> None:
-            nonlocal done_count, errors
-            old = {key: before[key] for key in diff}
-            try:
-                cancel.check()
-                if write_tags(path, diff) is False:
-                    raise RuntimeError(f"tags could not be written: {path.name}")
-                journal.record_tags(path, old, diff)
-                with lock:
-                    done_count += 1
-                    message(i18n.t("task.ok", name=path.name))
-            except Cancelled:
-                raise
-            except Exception as error:
-                journal.record_failure("tags", error, path=str(path), before=old)
-                with lock:
-                    errors += 1
-                    message(i18n.t("task.error.file", name=path.name, error=error))
-
-        pool = ThreadPoolExecutor(max_workers=WRITE_WORKERS)
-        futures = [submit_with_context(pool, store, path, before, diff)
-                   for path, before, diff in plan]
         try:
-            for done, future in enumerate(as_completed(futures), start=1):
-                cancel.check()
-                future.result()
-                progress(done, changed, i18n.t("task.progress.writing"))
+            done_count, errors = apply_tag_plan(plan, cancel)
         except Cancelled:
-            for future in futures:
-                future.cancel()
             message(i18n.t("task.cancelled"))
             return 130
-        finally:
-            pool.shutdown(wait=True)
 
-    if args.apply:
+    if args.apply and not deferred:
         changed = done_count
 
     if copied:

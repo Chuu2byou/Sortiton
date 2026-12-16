@@ -27,11 +27,17 @@ class Step:
 def _pipeline_steps(args: CmdArgs) -> list[Step]:
     """The stages ``cmd_all`` runs, in order."""
     cancel = getattr(args, "cancel", NO_CANCEL)
-    pipeline_state = {"tags": {}, "paths": {}} if not args.apply else None
+    copy_mode = not getattr(args, "move", False)
+    # Preview always needs the planned state. In copy mode the copies only
+    # exist after sort, so writes are deferred to the copies in the target.
+    defer_writes = bool(args.apply and copy_mode)
+    pipeline_state = ({"tags": {}, "paths": {}, "tag_diffs": {}}
+                      if not args.apply or copy_mode else None)
 
     def stage(**values) -> SimpleNamespace:
         """Arguments for a stage: shared values plus stage-specific ones."""
-        return SimpleNamespace(cancel=cancel, pipeline_state=pipeline_state, **values)
+        return SimpleNamespace(cancel=cancel, pipeline_state=pipeline_state,
+                               defer_writes=defer_writes, **values)
 
     steps: list[Step] = [
         Step("task.step.tags", lambda: cmd_tags(stage(
@@ -44,7 +50,8 @@ def _pipeline_steps(args: CmdArgs) -> list[Step]:
             folder=args.source, pattern=args.pattern, apply=args.apply))),
         Step("task.step.sort", lambda: cmd_sort(stage(
             source=args.source, target=args.target, pattern=args.pattern,
-            move=args.move, apply=args.apply))),
+            move=args.move, apply=args.apply,
+            backup=getattr(args, "backup", False)))),
     ]
     return steps
 
@@ -84,10 +91,9 @@ def cmd_all(args: CmdArgs) -> int:
 
     context = current_run_context()
     assert context is not None
-    with context.lock:
-        tags_stats = dict(context.stats.get("tags", {}))
-        rename_stats = dict(context.stats.get("rename", {}))
-        sort_stats = dict(context.stats.get("sort", {}))
+    tags_stats = context.last_stats("tags")
+    rename_stats = context.last_stats("rename")
+    sort_stats = context.last_stats("sort")
     errors = (tags_stats.get("errors", 0) + rename_stats.get("errors", 0)
               + sort_stats.get("errors", 0))
     report_stats("all", files=sort_stats.get("files", 0), steps=len(steps),

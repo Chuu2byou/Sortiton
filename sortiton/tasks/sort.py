@@ -7,18 +7,22 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .. import i18n, journal
+from ..backup import backup_files
 from ..cancel import NO_CANCEL, Cancelled
 from ..config import COPY_WORKERS, FALLBACK_ARTIST
 from ..files import build_name, free_target, iter_audio, safe_name, same_content
-from ..output import (banner, message, progress, report_plan, report_stats,
-                      require_run_context, submit_with_context)
+from ..output import (banner, current_run_context, message, progress,
+                      report_plan, report_stats, require_run_context,
+                      submit_with_context)
 from ..tags import probe_many
 from .common import (CmdArgs, _check_task_paths, _finish, _no_clobber_copy,
                      _no_clobber_move, _target_name)
+from .tags import apply_tag_plan
 
 
 def _place_files(plan: list[tuple[Path, Path]], target: Path, move: bool,
-                 apply: bool, cancel) -> tuple[int, int]:
+                 apply: bool, cancel,
+                 placed_files: dict[Path, Path] | None = None) -> tuple[int, int]:
     """Copy/move planned files into the library; returns (placed, errors).
 
     The single implementation of the placement step: ``cmd_sort`` and the
@@ -46,6 +50,8 @@ def _place_files(plan: list[tuple[Path, Path]], target: Path, move: bool,
                                 mode="move" if move else "copy")
             with lock:
                 placed += 1
+                if placed_files is not None:
+                    placed_files[source] = destination
                 message(f"  {source.name}  ->  {_target_name(target, destination)}")
         except Cancelled:
             raise
@@ -146,12 +152,44 @@ def cmd_sort(args: CmdArgs) -> int:
         return 130
 
     processed = len(plan)
+    placed_files: dict[Path, Path] = {}
     try:
-        placed, place_errors = _place_files(plan, target, args.move, args.apply, cancel)
+        placed, place_errors = _place_files(
+            plan, target, args.move, args.apply, cancel,
+            placed_files=placed_files if pipeline_state is not None else None)
     except Cancelled:
         message(i18n.t("task.cancelled"))
         return 130
     errors += place_errors
+    tag_errors = 0
+    if args.apply and not args.move and pipeline_state is not None:
+        tag_diffs = pipeline_state.get("tag_diffs") or {}
+        tag_plan = []
+        for source_path, destination in placed_files.items():
+            entry = tag_diffs.get(source_path)
+            if entry is not None:
+                before, diff = entry
+                tag_plan.append((destination, before, diff))
+        written = 0
+        backup_folder = None
+        if tag_plan:
+            if getattr(args, "backup", False):
+                backup_folder = backup_files(
+                    target, [path for path, _, _ in tag_plan])
+                if backup_folder is None:
+                    message(i18n.t("task.backup.aborted"))
+                    return 2
+            try:
+                written, tag_errors = apply_tag_plan(tag_plan, cancel)
+            except Cancelled:
+                message(i18n.t("task.cancelled"))
+                return 130
+        context = current_run_context()
+        assert context is not None
+        tag_stats = context.last_stats("tags")
+        tag_stats.update(changed=written, errors=tag_errors, applied=True,
+                         backup=str(backup_folder) if backup_folder else "")
+        report_stats("tags", **tag_stats)
     if args.apply:
         processed = placed
 
@@ -160,4 +198,4 @@ def cmd_sort(args: CmdArgs) -> int:
             changed=processed, errors=errors, applied=args.apply)
     report_stats("sort", files=total, changed=processed, skipped=skipped,
                  errors=errors, applied=bool(args.apply))
-    return 1 if errors else 0
+    return 1 if errors or tag_errors else 0
