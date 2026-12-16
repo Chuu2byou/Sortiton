@@ -501,6 +501,11 @@ def _write_mutagen_inplace(path: Path, updates: dict) -> bool:
     return True
 
 
+#: Upper bound for one ffmpeg remux.  A stuck ffmpeg must not block a worker
+#: thread forever; the file is then reported as an error and the run continues.
+FFMPEG_TIMEOUT = 300.0
+
+
 def _write_ffmpeg(path: Path, updates: dict) -> bool:
     """Fallback without mutagen: remux with -c copy (no re-encoding)."""
     path = Path(path).resolve()
@@ -516,10 +521,15 @@ def _write_ffmpeg(path: Path, updates: dict) -> bool:
     command.append(str(temp))
     try:
         try:
-            subprocess.run(command, check=True, capture_output=True)
+            subprocess.run(command, check=True, capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=FFMPEG_TIMEOUT)
         except FileNotFoundError as error:
             raise RuntimeError(
                 f"ffmpeg is missing - cannot write {path.name}") from error
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                f"ffmpeg did not finish within {FFMPEG_TIMEOUT:.0f} s: "
+                f"{path.name}") from error
         except subprocess.CalledProcessError as error:
             stderr = error.stderr or b""
             if isinstance(stderr, bytes):
