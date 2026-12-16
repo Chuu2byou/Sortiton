@@ -26,29 +26,44 @@ _DATE_SAMPLES = (
 )
 _FP_BUCKETS = ("sehr_wahrscheinlich", "wahrscheinlich", "pruefen", "aehnlich")
 
-_SOURCE = (BASE / "sortiton" / "i18n.py").read_text(encoding="utf-8")
+#: One module per language; the catalogs live in ``sortiton/locales``.
+_CATALOG_FILES = {"_EN": BASE / "sortiton" / "locales" / "en.py",
+                  "_DE": BASE / "sortiton" / "locales" / "de.py"}
 
 
-def _literal_key_counts(source: str = _SOURCE) -> dict[str, dict[str, int]]:
-    """Count literal keys in each translation catalog."""
+_CATALOG_NAMES = {"EN": "_EN", "DE": "_DE"}
+
+
+def _count_keys(source: str) -> dict[str, dict[str, int]]:
+    """Count literal keys per catalog in one module's source."""
     counts: dict[str, dict[str, int]] = {}
     for node in ast.parse(source).body:
-        name = ""
         value = None
+        name = ""
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name) and target.id in ("_EN", "_DE"):
-                    name, value = target.id, node.value
+                if isinstance(target, ast.Name) and target.id in _CATALOG_NAMES:
+                    value = node.value
+                    name = _CATALOG_NAMES[target.id]
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            if node.target.id in ("_EN", "_DE") and isinstance(node.value, ast.Dict):
-                name, value = node.target.id, node.value
-        if value is None or not isinstance(value, ast.Dict):
+            if node.target.id in _CATALOG_NAMES:
+                value = node.value
+                name = _CATALOG_NAMES[node.target.id]
+        if not isinstance(value, ast.Dict):
             continue
         seen: dict[str, int] = {}
         for key in value.keys:
             if isinstance(key, ast.Constant):
                 seen[str(key.value)] = seen.get(str(key.value), 0) + 1
         counts[name] = seen
+    return counts
+
+
+def _literal_key_counts() -> dict[str, dict[str, int]]:
+    """Count literal keys in each translation catalog."""
+    counts: dict[str, dict[str, int]] = {}
+    for path in _CATALOG_FILES.values():
+        counts.update(_count_keys(path.read_text(encoding="utf-8")))
     return counts
 
 
@@ -82,7 +97,7 @@ def test_catalog_has_no_duplicate_keys() -> None:
     check("both catalogs were read completely",
           all(len(counts[name]) > 100 for name in ("_EN", "_DE")),
           str({name: len(counts[name]) for name in counts}))
-    sample = _literal_key_counts('_EN = {"a": "1", "a": "2", "b": "3"}')
+    sample = _count_keys('EN = {"a": "1", "a": "2", "b": "3"}')
     check("the duplicate detector itself works", sample["_EN"].get("a") == 2,
           str(sample))
 

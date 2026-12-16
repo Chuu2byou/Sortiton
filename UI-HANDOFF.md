@@ -148,7 +148,7 @@ their own execution semantics.
 No backend rewrite, new rule engine, CLI changes, automatic file changes or
 new music-player functionality. Do not add persisted window layout without a
 separate decision. Keep all visible text in both German and English in
-[`i18n.py`](sortiton/i18n.py); preserve features and saved options.
+[`sortiton/locales/`](sortiton/locales); preserve features and saved options.
 
 ## Acceptance
 

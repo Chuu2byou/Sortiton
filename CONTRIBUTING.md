@@ -95,10 +95,11 @@ The scripts in the main folder are entry points; the logic lives in the
 
 | File | Description |
 | --- | --- |
-| `sortiton.py` | **CLI entry point** (`tags` / `rename` / `sort` / `all` / `scan` / `rules` / `restore`) |
+| `sortiton.py` | **CLI entry point** (`tags` / `rename` / `sort` / `all` / `scan` / `rules` / `restore` / `export` / `fixes` / `dedupe`) |
 | `sortiton_qt.py` | **GUI entry point** (starts the Qt window) |
 | `sortiton/config.py` | Constants and paths (project folder, `logs/`, `my_rules.ini`, `settings.ini`) |
-| `sortiton/i18n.py` | Translations - every visible text lives here |
+| `sortiton/i18n.py` | Translation API (`t`, `t_in`, `t_count`, language switch) |
+| `sortiton/locales/` | The catalogs, one module per language (`en.py`, `de.py`) |
 | `sortiton/settings.py` | User settings (`settings.ini`: language, backup, fine-tuning) |
 | `sortiton/output.py` | Run context, live output, progress and log file |
 | `sortiton/journal.py` | Run journal: what a run changed, the basis for `restore` |
@@ -150,9 +151,9 @@ The scripts in the main folder are entry points; the logic lives in the
 | Goal | File |
 | --- | --- |
 | Fix your own artist/genre | **`my_rules.ini`** (no code change needed) |
-| Change the shipped default rules | `sortiton/i18n.py` (`rules.defaults.body`) |
+| Change the shipped default rules | `sortiton/locales/en.py` and `de.py` (`rules.defaults.body`) |
 | Change command behaviour | `sortiton/tasks/<operation>.py` |
-| Change a visible text / add a language | `sortiton/i18n.py` |
+| Change a visible text / add a language | `sortiton/locales/<lang>.py` |
 | Appearance (colours/fonts) | `sortiton/palette.py`, `sortiton/gui_qt/theme.py` |
 | New option for a core operation | `sortiton/core_features.py` |
 | Page details of a core operation | `sortiton/core_pages.py` |
@@ -165,9 +166,9 @@ The scripts in the main folder are entry points; the logic lives in the
 
 - Target Python 3.12 or newer; the minimum supported version is declared in
   `pyproject.toml`.
-- Every visible text lives in `sortiton/i18n.py`, in `_EN` **and** `_DE` (keep
-  the lines aligned); `tests/test_public_api.py` enforces both catalogs and every
-  `i18n.t("literal")`.
+- Every visible text lives in `sortiton/locales/`, in `en.py` **and** `de.py`
+  (keep the lines aligned); `tests/test_i18n.py` enforces both catalogs and
+  every `i18n.t("literal")`.
 - Output goes through `output.message()`, progress through `progress()`, and
   structured results through `report_plan()` and `report_stats()`. Each run
   needs its own `RunContext`; its adapters send events live to the GUI queue,
