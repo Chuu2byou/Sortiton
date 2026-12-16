@@ -574,7 +574,6 @@ def test_cancel() -> None:
         check("the partial output folder is kept", outdir.is_dir())
 
 
-@pytest.mark.external
 @pytest.mark.slow
 def test_export_write_error_is_a_clean_failure() -> None:
     """A write error reports a message and returns code 2, not a traceback."""
@@ -604,7 +603,6 @@ def test_export_write_error_is_a_clean_failure() -> None:
               not (out / "01_zusammenfassung.md").exists())
 
 
-@pytest.mark.external
 @pytest.mark.slow
 def test_export_never_overwrites_a_foreign_report() -> None:
     """Preserve a user-owned ``01_zusammenfassung.md`` in the target folder.
@@ -639,7 +637,6 @@ def test_export_never_overwrites_a_foreign_report() -> None:
               str(sorted(p.name for p in out.iterdir())))
 
 
-@pytest.mark.external
 @pytest.mark.slow
 def test_export_keeps_foreign_files_when_source_is_output() -> None:
     """Reject source = output without changing foreign files."""
@@ -664,7 +661,6 @@ def test_export_keeps_foreign_files_when_source_is_output() -> None:
         check("no provenance manifest is created", not (music / MANIFEST).exists())
 
 
-@pytest.mark.external
 @pytest.mark.slow
 def test_export_replaces_only_manifest_files() -> None:
     """Replace files from an earlier run while preserving foreign files.
@@ -718,7 +714,6 @@ def test_export_replaces_only_manifest_files() -> None:
         check("foreign files survive the second run", _unchanged(out, personal))
 
 
-@pytest.mark.external
 @pytest.mark.slow
 def test_export_without_manifest_deletes_nothing() -> None:
     """A missing manifest is not permission to delete files.

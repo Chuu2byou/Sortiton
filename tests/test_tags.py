@@ -33,7 +33,6 @@ SAMPLES = ("Artist A/Album One/01 - Song One.flac",
            "Artist B/Album Two/03 - Same Song (2).m4a")
 
 
-@pytest.mark.external
 @pytest.mark.skipif(importlib.util.find_spec("mutagen") is None, reason="mutagen not installed")
 def test_tag_reader() -> None:
     """``read_info`` reads all eight fields for every supported format."""
@@ -63,7 +62,6 @@ def test_tag_reader() -> None:
         check(f"read_info fills all eight fields ({ext})", not wrong, str(wrong))
 
 
-@pytest.mark.external
 @pytest.mark.skipif(importlib.util.find_spec("mutagen") is None, reason="mutagen not installed")
 def test_probe_tags_keeps_its_five_text_fields() -> None:
     """``probe_tags`` keeps the five text fields and the ``"; "`` separator.

@@ -54,3 +54,15 @@ def _active_run_context():
     context = output.RunContext()
     with output.use_run_context(context):
         yield context
+
+
+@pytest.fixture(autouse=True)
+def _reset_rule_state():
+    """Keep the global rules snapshot independent between tests."""
+    from sortiton import rules  # noqa: WPS433
+
+    parsed, _warnings = rules.parse_custom_rules(rules.default_rules_text())
+    rules._set_custom_rules(parsed)
+    yield
+    parsed, _warnings = rules.parse_custom_rules(rules.default_rules_text())
+    rules._set_custom_rules(parsed)

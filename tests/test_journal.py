@@ -8,8 +8,6 @@ import threading
 import time
 import unittest.mock as mock
 
-import pytest
-
 from _support import (
     Path,
     _FrozenClock,
@@ -125,7 +123,6 @@ def test_logs() -> None:
           "second run" in second_text and "first run" not in second_text)
 
 
-@pytest.mark.external
 def test_restore() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
