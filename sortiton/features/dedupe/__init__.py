@@ -178,7 +178,11 @@ def cmd_dedupe(args: CmdArgs) -> int:
     args = resolve_args(FEATURE, args)
     cancel = getattr(args, "cancel", NO_CANCEL)
 
-    root = canonical_path(str(args.folder or ""))
+    folder_text = str(args.folder or "").strip()
+    if not folder_text:
+        output.message(i18n.t("task.error.folder", path=args.folder or ""))
+        return 2
+    root = canonical_path(folder_text)
     if not root.is_dir():
         output.message(i18n.t("task.error.folder", path=root))
         return 2
@@ -300,7 +304,8 @@ FEATURE = Feature(
                path_role="source_folder"),
         Option("by", "choice", "content", "cli.dedupe.by",
                flags=("--by",), choices=("content", "tags")),
-        Option("apply", "bool", False, "cli.dedupe.apply", flags=("--apply",)),
+        Option("apply", "bool", False, "cli.dedupe.apply", flags=("--apply",),
+               action=True),
     ),
     writes=True,
 )

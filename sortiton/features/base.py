@@ -35,6 +35,8 @@ class Option:
     maximum: float | None = None
     optional_positional: bool = False
     path_role: PathRole | None = None
+    section: str | None = None
+    action: bool = False
 
 
 @dataclass(frozen=True)

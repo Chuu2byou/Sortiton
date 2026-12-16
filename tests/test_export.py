@@ -879,3 +879,56 @@ def test_fingerprint_index_drops_common_values() -> None:
 
     check("the common values are gone", 7 not in index and 8 not in index, str(index))
     check("the rare value is kept", list(index.get(9, [])) == [2], str(index))
+
+
+def test_export_validates_finite_and_bounded_numbers(tmp_path) -> None:
+    """NaN/inf, invalid numbers, minima and the thread cap are rejected."""
+    import unittest.mock as mock
+
+    from sortiton.features import export
+    from sortiton.features.export import cmd_export
+
+    music = tmp_path / "music"
+    music.mkdir()
+    out = tmp_path / "out"
+    cases = [
+        {"fp_threshold": float("nan")},
+        {"fp_threshold": float("inf")},
+        {"fp_threshold": -0.1},
+        {"threads": 0},
+        {"threads": export.MAX_THREADS + 1},
+        {"chunk_chars": float("inf")},
+        {"examples": "not-a-number"},
+    ]
+    for overrides in cases:
+        messages: list[str] = []
+        with mock.patch.object(output, "message", side_effect=messages.append):
+            rc = cmd_export(_export_args(music, out, **overrides))
+        check(f"{overrides} is rejected", rc == 2, str(rc))
+        check(f"{overrides} prints an error", bool(messages), str(messages))
+    check("no output folder was created", not out.exists(), str(out))
+
+    messages = []
+    with mock.patch.object(output, "message", side_effect=messages.append):
+        rc = cmd_export(_export_args(music, out, threads=export.MAX_THREADS + 1))
+    check("the thread maximum is named", rc == 2
+          and any(str(export.MAX_THREADS) in text for text in messages),
+          str(messages))
+
+
+def test_export_rejects_blank_folder_without_using_cwd(tmp_path) -> None:
+    """A blank folder is an input error, never the current directory."""
+    import unittest.mock as mock
+
+    from sortiton.features import export
+    from sortiton.features.export import cmd_export
+
+    messages: list[str] = []
+    with mock.patch.object(export.external, "missing", return_value=[]), \
+            mock.patch.object(export, "canonical_path") as canonical, \
+            mock.patch.object(output, "message", side_effect=messages.append):
+        rc = cmd_export(SimpleNamespace(folder="   ",
+                                        output=str(tmp_path / "out")))
+    check("blank folder returns input error", rc == 2, str(rc))
+    check("canonical_path is not called", not canonical.called)
+    check("an error is printed", bool(messages), str(messages))

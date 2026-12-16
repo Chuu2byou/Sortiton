@@ -109,13 +109,18 @@ def cmd_fixes(args: CmdArgs) -> int:
 
     changed = len(actions)
     errors = len(problems)
-    write_errors = 0
     backup_folder: Path | None = None
 
     if args.apply and actions:
         if getattr(args, "backup", False):
-            backup_folder = backup_files(root or csv_path.parent,
-                                          [action.path for action in actions])
+            try:
+                backup_folder = backup_files(root or csv_path.parent,
+                                             [action.path for action in actions],
+                                             cancel)
+            except Cancelled:
+                output.message(i18n.t("task.cancelled"))
+                _report(rows, 0, len(skipped), errors, args, None)
+                return 130
             if backup_folder is None:
                 _report(rows, 0, len(skipped), errors, args, None)
                 return 2
@@ -138,7 +143,6 @@ def cmd_fixes(args: CmdArgs) -> int:
                 journal.record_failure("tags", error, path=str(action.path),
                                        before={action.field: action.current})
                 errors += 1
-                write_errors += 1
                 output.message(i18n.t("task.error.file", name=action.path.name,
                                       error=error))
             changed = done
@@ -151,7 +155,7 @@ def cmd_fixes(args: CmdArgs) -> int:
 
     _finish(changed, len(skipped), len(rows), errors, args)
     _report(rows, changed, len(skipped), errors, args, backup_folder)
-    return 1 if write_errors else 0
+    return 1 if errors else 0
 
 
 def _prepare(rows: list[parse.FixRow], root: Path | None
@@ -218,8 +222,7 @@ def _prepare(rows: list[parse.FixRow], root: Path | None
 
 def _write(action: _Action) -> None:
     """Write one correction and remember it in the journal (after the write)."""
-    if write_tags(action.path, {action.field: action.new}) is False:
-        raise RuntimeError(f"tags could not be written: {action.path.name}")
+    write_tags(action.path, {action.field: action.new})
     journal.record_tags(action.path, {action.field: action.current},
                         {action.field: action.new})
 
@@ -250,8 +253,10 @@ FEATURE = Feature(
                flags=("-r", "--root"), path_role="source_folder"),
         Option("file", "text", positional=True, help_key="cli.fixes.file",
                path_role="input_file"),
-        Option("apply", "bool", False, "cli.fixes.apply", flags=("--apply",)),
-        Option("backup", "bool", False, "cli.fixes.backup", flags=("--backup",)),
+        Option("apply", "bool", False, "cli.fixes.apply", flags=("--apply",),
+               action=True),
+        Option("backup", "bool", False, "cli.fixes.backup", flags=("--backup",),
+               action=True),
     ),
     requires=(Requirement(any_of=(external.MUTAGEN, external.FFPROBE)),
               Requirement(any_of=(external.MUTAGEN, external.FFMPEG),

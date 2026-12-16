@@ -99,3 +99,19 @@ def test_option_label_prefers_settings_then_tools_then_help() -> None:
         "gui.settings.option.export.jsonl")
     assert feature_form.option_label(export, jsonl) == feature_form.i18n.t(
         "cli.export.jsonl")
+
+
+@pytest.mark.parametrize("raw", ["nan", "NaN", "inf", "-inf", "Infinity", "2.0", "-0.1"])
+def test_stored_float_rejects_nonfinite_and_out_of_range(raw) -> None:
+    """Stored floats must be finite and inside the option's declared bounds."""
+    option = Option("probe", "float", minimum=0.0, maximum=1.0)
+    assert feature_form.stored_value(option, raw) is None
+
+
+def test_stored_values_enforce_numeric_bounds() -> None:
+    ratio = Option("probe", "float", minimum=0.0, maximum=1.0)
+    count = Option("probe", "int", minimum=1, maximum=64)
+    assert feature_form.stored_value(ratio, "0.5") == "0.5"
+    assert feature_form.stored_value(count, "64") == "64"
+    assert feature_form.stored_value(count, "0") is None
+    assert feature_form.stored_value(count, "65") is None

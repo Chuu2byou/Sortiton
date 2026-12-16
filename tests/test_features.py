@@ -353,7 +353,7 @@ def test_fixes() -> None:
         # preview changes nothing
         rc = cmd_fixes(SimpleNamespace(file=str(csv_file), root=str(root)))
         stats = current_stats("fixes")
-        check("preview returns 0", rc == 0, str(rc))
+        check("row problems make the preview fail", rc == 1, str(rc))
         check("preview reports one change", stats.get("changed") == 1, str(stats))
         check("preview is not applied", not stats.get("applied"))
         check("preview counts both row errors", stats.get("errors") == 2, str(stats))
@@ -366,7 +366,7 @@ def test_fixes() -> None:
         rc = cmd_fixes(SimpleNamespace(file=str(csv_file), root=str(root),
                                        apply=True, backup=False))
         journal.close()
-        check("apply returns 0", rc == 0, str(rc))
+        check("row problems make the apply fail", rc == 1, str(rc))
         check("the track was written", read_info(song).joined("track", "; ") == "2",
               read_info(song).joined("track", "; "))
         check("the mismatching value was skipped",
@@ -633,3 +633,58 @@ def test_fixes_prepare_handles_unresolved_path() -> None:
     check("the row reports a missing path",
           [(line, key) for line, key, _args in problems] == [(1, "fixes.error.missing_file")],
           str(problems))
+
+
+def test_dedupe_rejects_blank_folder_without_using_cwd() -> None:
+    """A blank dedupe folder is an input error, not the working directory."""
+    import unittest.mock as mock
+
+    from sortiton.features import dedupe
+
+    messages: list[str] = []
+    with mock.patch.object(dedupe, "canonical_path") as canonical, \
+            mock.patch.object(dedupe.output, "message", side_effect=messages.append):
+        rc = dedupe.cmd_dedupe(SimpleNamespace(folder="   ", by="content"))
+    check("blank folder returns input error", rc == 2, str(rc))
+    check("canonical_path is not called", not canonical.called)
+    check("an error is printed", bool(messages), str(messages))
+
+
+def test_fixes_backup_cancellation_returns_130() -> None:
+    """Cancelling the backup stops fixes before any tag is written."""
+    import unittest.mock as mock
+
+    from sortiton.cancel import Cancelled, CancelToken
+    from sortiton.features import fixes
+
+    with tempfile.TemporaryDirectory() as tmp:
+        csv_file = Path(tmp) / "fixes.csv"
+        csv_file.write_text("path;field;old;new\n", encoding="utf-8")
+        action = fixes._Action(2, Path(tmp) / "a.flac", "artist", "A", "B")
+        args = SimpleNamespace(file=str(csv_file), root=tmp, apply=True,
+                               backup=True, cancel=CancelToken())
+        with mock.patch.object(fixes.external, "missing", return_value=[]), \
+                mock.patch.object(fixes.parse, "read_csv", return_value=[object()]), \
+                mock.patch.object(fixes, "_prepare",
+                                  return_value=([action], [], [])), \
+                mock.patch.object(fixes, "backup_files",
+                                  side_effect=Cancelled), \
+                mock.patch.object(fixes, "_report"), \
+                mock.patch.object(fixes, "_write") as writer:
+            rc = fixes.cmd_fixes(args)
+    check("cancelled backup returns 130", rc == 130, str(rc))
+    check("no tag was written", not writer.called, str(writer.call_args_list))
+
+
+def test_external_version_does_not_inherit_stdin() -> None:
+    """Version probes use DEVNULL so they cannot block on standard input."""
+    import unittest.mock as mock
+
+    from sortiton import external
+
+    done = subprocess.CompletedProcess(
+        ["fpcalc", "--version"], 0, "fpcalc version 1.6.1\n", "")
+    with mock.patch.object(external.shutil, "which", return_value="/usr/bin/fpcalc"), \
+            mock.patch.object(external.subprocess, "run", return_value=done) as run:
+        assert external.version(external.FPCALC) == "1.6.1"
+    assert run.call_args.kwargs.get("stdin") is subprocess.DEVNULL

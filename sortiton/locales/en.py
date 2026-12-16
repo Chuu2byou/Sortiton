@@ -79,10 +79,13 @@ EN: dict[str, str] = {
     "export.done": "  Done: {files} file(s) -> {outdir}",
     "export.cancelled": "  Cancelled - partial output kept in {outdir}",
     "export.fp.cache": "  Fingerprints: {cached} from cache, {todo} to compute",
+    "export.fp.unknown_error": "unknown error",
     "export.fp.failed": ("  Note: {count} file(s) without fingerprint, "
                          "details in fpcalc_fehler.log"),
     "export.error.threshold": "  ERROR: --fp-threshold must be between 0.0 and 1.0.",
     "export.error.minimum": "  ERROR: {option} must be at least {minimum}.",
+    "export.error.maximum": "  ERROR: {option} must be at most {maximum}.",
+    "export.error.number": "  ERROR: {option} must be a finite number.",
     "export.error.outdir": "  ERROR: cannot create the output folder {path}: {error}",
     "export.error.no_files": "  ERROR: no audio files found.",
     "export.error.write": "  ERROR: cannot write into {path}: {error}",

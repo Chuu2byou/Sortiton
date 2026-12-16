@@ -81,10 +81,13 @@ DE: dict[str, str] = {
     "export.done": "  Fertig: {files} Datei(en) -> {outdir}",
     "export.cancelled": "  Abgebrochen - unvollständige Ausgabe bleibt in {outdir}",
     "export.fp.cache": "  Fingerprints: {cached} aus Cache, {todo} neu zu berechnen",
+    "export.fp.unknown_error": "unbekannter Fehler",
     "export.fp.failed": ("  Hinweis: {count} Datei(en) ohne Fingerprint, "
                          "Details in fpcalc_fehler.log"),
     "export.error.threshold": "  FEHLER: --fp-schwelle muss zwischen 0.0 und 1.0 liegen.",
     "export.error.minimum": "  FEHLER: {option} muss mindestens {minimum} sein.",
+    "export.error.maximum": "  FEHLER: {option} darf höchstens {maximum} sein.",
+    "export.error.number": "  FEHLER: {option} muss eine endliche Zahl sein.",
     "export.error.outdir": "  FEHLER: Ausgabeordner {path} lässt sich nicht anlegen: {error}",
     "export.error.no_files": "  FEHLER: Keine Audiodateien gefunden.",
     "export.error.write": "  FEHLER: Schreiben in {path} nicht möglich: {error}",

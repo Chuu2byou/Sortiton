@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime
 from pathlib import Path
 
@@ -19,6 +20,9 @@ from . import fingerprint, reader, report
 
 MANIFEST_NAME = ".sortiton-export.json"
 """Name of the manifest listing files created by a Sortiton run."""
+
+MAX_THREADS = 64
+"""Upper bound for the reader pool; more threads only waste memory."""
 
 
 def _valid_name(name: object) -> str | None:
@@ -130,7 +134,9 @@ def cmd_export(args: CmdArgs) -> int:
     cancel = getattr(args, "cancel", NO_CANCEL)
 
     for option in FEATURE.options:
-        if option.kind not in ("int", "float") or option.minimum is None:
+        if option.kind not in ("int", "float"):
+            continue
+        if option.minimum is None and option.maximum is None:
             continue
         value = getattr(args, option.name, None)
         if value is None:
@@ -138,23 +144,34 @@ def cmd_export(args: CmdArgs) -> int:
         try:
             number = float(value)
         except (TypeError, ValueError):
-            continue
-        if number < option.minimum:
+            output.message(i18n.t("export.error.number", option=option.name))
+            return 2
+        if not math.isfinite(number):
+            output.message(i18n.t("export.error.number", option=option.name))
+            return 2
+        if option.name == "fp_threshold" and not 0.0 <= number <= 1.0:
+            output.message(i18n.t("export.error.threshold"))
+            return 2
+        if option.minimum is not None and number < option.minimum:
             output.message(i18n.t("export.error.minimum", option=option.name,
                                   minimum=option.minimum))
             return 2
-
-    if not 0.0 <= args.fp_threshold <= 1.0:
-        output.message(i18n.t("export.error.threshold"))
-        return 2
+        if option.maximum is not None and number > option.maximum:
+            output.message(i18n.t("export.error.maximum", option=option.name,
+                                  maximum=option.maximum))
+            return 2
 
     lacking = external.missing(FEATURE, args)
     if lacking:
         output.message(external.format_missing(lacking))
         return 2
 
+    folder_text = str(args.folder or "").strip()
+    if not folder_text:
+        output.message(i18n.t("task.error.folder", path=args.folder or ""))
+        return 2
     try:
-        root = canonical_path(args.folder)
+        root = canonical_path(folder_text)
         if not root.is_dir():
             output.message(i18n.t("task.error.folder", path=root))
             return 2
@@ -251,22 +268,28 @@ FEATURE = Feature(
         Option("output", "folder", None, "cli.export.output",
                flags=("-o", "--output", "--ausgabe"), path_role="output_folder"),
         Option("chunk_chars", "int", 60000, "cli.export.chunk",
-               flags=("--chunk-chars", "--chunk-zeichen"), minimum=1000),
+               flags=("--chunk-chars", "--chunk-zeichen"), minimum=1000,
+               section="report"),
         Option("examples", "int", 40, "cli.export.examples",
-               flags=("--examples", "--beispiele"), minimum=1),
-        Option("jsonl", "bool", False, "cli.export.jsonl", flags=("--jsonl",)),
+               flags=("--examples", "--beispiele"), minimum=1, section="report"),
+        Option("jsonl", "bool", False, "cli.export.jsonl", flags=("--jsonl",),
+               section="report"),
         Option("check_case", "bool", False, "cli.export.check_case",
-               flags=("--check-case", "--gross-klein")),
+               flags=("--check-case", "--gross-klein"), section="report"),
         Option("fingerprint", "bool", False, "cli.export.fingerprint",
-               flags=("--fingerprint",)),
+               flags=("--fingerprint",), section="advanced"),
         Option("fp_seconds", "int", 120, "cli.export.fp_seconds",
-               flags=("--fp-seconds", "--fp-sekunden"), minimum=1),
+               flags=("--fp-seconds", "--fp-sekunden"), minimum=1,
+               section="advanced"),
         Option("fp_threshold", "float", 0.70, "cli.export.fp_threshold",
-               flags=("--fp-threshold", "--fp-schwelle"), minimum=0.0, maximum=1.0),
+               flags=("--fp-threshold", "--fp-schwelle"), minimum=0.0, maximum=1.0,
+               section="advanced"),
         Option("threads", "int", READ_WORKERS, "cli.export.threads",
-               flags=("--threads",), minimum=1),
+               flags=("--threads",), minimum=1, maximum=MAX_THREADS,
+               section="advanced"),
         Option("report_lang", "choice", "", "cli.export.report_lang",
-               flags=("--report-language",), choices=("", "en", "de")),
+               flags=("--report-language",), choices=("", "en", "de"),
+               section="report"),
     ),
     output_outside_source=True,
     requires=(

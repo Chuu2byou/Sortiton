@@ -6,14 +6,13 @@ their sections, labels and grid placement from here.
 
 from __future__ import annotations
 
+import math
+
 from . import i18n
 from .features.base import Feature, Option
 
 #: Up to this many features the picker uses segments instead of a dropdown.
 SEGMENT_LIMIT = 3
-
-#: Options that belong to the run itself, not to the form.
-_ACTION_FLAGS = {"apply", "backup", "confirm"}
 
 _SECTION_TITLES = {
     "files": "gui.tools.section.files",
@@ -24,17 +23,7 @@ _SECTION_TITLES = {
 _DEFAULT_SECTION = "options"
 _DEFAULT_SECTION_TITLE = "gui.section.options"
 
-#: Export already offers the global settings button, so its card has no actions.
-NO_SETTINGS_BUTTON = {"export"}
-
 FINE_TUNING_SECTIONS = ("report", "advanced")
-
-_SECTION_OF = {
-    "chunk_chars": "report", "examples": "report", "jsonl": "report",
-    "check_case": "report", "report_lang": "report",
-    "fingerprint": "advanced", "fp_seconds": "advanced", "fp_threshold": "advanced",
-    "threads": "advanced",
-}
 
 _SECTION_ORDER = ("files", "report", "advanced", _DEFAULT_SECTION)
 
@@ -79,9 +68,12 @@ def _sections(feature: Feature, wanted: tuple[str, ...]) -> list[tuple[str, list
     """Group the visible options of ``feature`` into the cards named in ``wanted``."""
     table: dict[str, list[Option]] = {}
     for option in feature.options:
-        if option.kind == "bool" and option.name in _ACTION_FLAGS:
+        if option.action:
             continue
-        section = "files" if option.path_role else _SECTION_OF.get(option.name, _DEFAULT_SECTION)
+        if option.path_role:
+            section = "files"
+        else:
+            section = option.section or _DEFAULT_SECTION
         if section not in wanted:
             continue
         table.setdefault(section, []).append(option)
@@ -138,14 +130,24 @@ def stored_value(option: Option, raw: str) -> str | bool | None:
         return text.lower() in ("1", "true", "yes", "on")
     if option.kind == "int":
         try:
-            return str(int(text))
+            number = int(text)
         except ValueError:
             return None
+        if ((option.minimum is not None and number < option.minimum)
+                or (option.maximum is not None and number > option.maximum)):
+            return None
+        return str(number)
     if option.kind == "float":
         try:
-            return str(float(text))
+            number = float(text)
         except ValueError:
             return None
+        if not math.isfinite(number):
+            return None
+        if ((option.minimum is not None and number < option.minimum)
+                or (option.maximum is not None and number > option.maximum)):
+            return None
+        return str(number)
     if option.kind == "choice":
         return text if text in option.choices else None
     return text
@@ -208,7 +210,7 @@ def option_label(feature: Feature, option: Option, *, concise: bool = False) -> 
 
 
 __all__ = [
-    "FINE_TUNING_SECTIONS", "NO_SETTINGS_BUTTON", "SEGMENT_LIMIT", "choice_label",
+    "FINE_TUNING_SECTIONS", "SEGMENT_LIMIT", "choice_label",
     "feature_hint", "feature_label", "feature_run_label", "fine_tuning_cards",
     "fine_tuning_items", "fine_tuning_sections", "form_sections", "layout_options",
     "option_label", "section_title", "stored_key", "stored_text", "stored_value",
