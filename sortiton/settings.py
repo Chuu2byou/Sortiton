@@ -8,9 +8,9 @@ import re
 from pathlib import Path
 
 from . import config, i18n
-from .paths import PathProblem, check_core_paths
 from .config import DEFAULT_LANGUAGE, OFF_VALUES
 from .fileops import atomic_write_text
+from .paths import PathProblem, check_core_paths
 
 #: Optional override for tests and tools; ``None`` means "ask the active paths".
 SETTINGS_FILE: Path | None = None

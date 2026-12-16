@@ -115,7 +115,7 @@ def _add_option(parser: argparse.ArgumentParser, option: Option) -> None:
 
 
 def add_options(parser: argparse.ArgumentParser, options: tuple[Option, ...]) -> None:
-    """    Register the described options in the specified order."""
+    """Register the described options in the specified order."""
     for option in options:
         _add_option(parser, option)
 
