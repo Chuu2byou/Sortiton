@@ -54,8 +54,9 @@ Notes:
 - `.pylintrc` disables warnings, conventions and refactorings (errors only), so
   naming and dead code are not checked.
 - Markdown prose stays at 80 columns; tables and code blocks are exempt.
-- CI: `.github/workflows/pylint.yml` runs Pylint on Python 3.14 and the pytest
-  suite on Python 3.12 and 3.14.
+- CI: `.github/workflows/pylint.yml` runs Pylint on Python 3.14, the pytest
+  suite on Python 3.12 and 3.14, and a PySide6 6.8 compatibility job that
+  pins the oldest supported Qt line.
 - Security: `.github/workflows/security.yml` runs bandit at medium severity and
   above, pip-audit over both requirement files and detect-secrets. No CodeQL -
   code scanning is not available for private repositories, so the tools report
@@ -105,6 +106,11 @@ The scripts in the main folder are entry points; the logic lives in the
 | `sortiton/journal.py` | Run journal: what a run changed, the basis for `restore` |
 | `sortiton/rules.py` | Rule tables, `my_rules.ini`, text cleanup |
 | `sortiton/files.py` | File names, target paths, content comparison |
+| `sortiton/fileops.py` | Copy/move without overwriting and atomic state writes |
+| `sortiton/paths.py` | Shared, side-effect-free path validation |
+| `sortiton/backup.py` | Backup folders before writes and retention |
+| `sortiton/cancel.py` | Cancel token and `Cancelled` exception |
+| `sortiton/external.py` | External tools, requirements and version lookup |
 | `sortiton/tags.py` | Read/write tags (mutagen or ffprobe/ffmpeg) |
 | `sortiton/tasks/` | The tasks (`cmd_*`), one module per operation |
 | `sortiton/tasks/common.py` | Shared helpers: path checks, copying, summaries |
@@ -121,17 +127,27 @@ The scripts in the main folder are entry points; the logic lives in the
 | `sortiton/core_pages.py` | Page details, button labels and path roles of the core operations |
 | `sortiton/preview.py` | Preview aggregation, signatures and rendered rows |
 | `sortiton/formatting.py` | Number and path display helpers |
-| `sortiton/log_history.py` | Log history and line colours |
+| `sortiton/log_history.py` | Log history, recent lines and line colours |
+| `sortiton/plan_rows.py` | Preview row aggregation for the Qt table |
+| `sortiton/redact.py` | Redaction of secrets in logs and journals |
 | `sortiton/features/base.py` | Feature interface (`Feature`, `Option`, argparse builder) |
-| `sortiton/features/export/` | Read-only export for an LLM (`cmd_export`) |
+| `sortiton/features/__init__.py` | Feature registry (`FEATURES`) |
+| `sortiton/features/export/` | Read-only export for an LLM (`cmd_export`, readers, report, fingerprints) |
+| `sortiton/features/fixes/` | CSV-driven single tag corrections (`cmd_fixes`) |
+| `sortiton/features/dedupe/` | Duplicate finder and quarantine (`cmd_dedupe`) |
 | `sortiton/cli.py` | Command line arguments |
 | `sortiton/__init__.py` | Public interface (the stable names) |
 | `sortiton/gui_qt/theme.py` | Qt style sheet built from `sortiton.palette` (VS Code metrics) |
 | `sortiton/gui_qt/widgets.py` | Qt controls: segments, combo box, status dot, pills |
 | `sortiton/gui_qt/icons.py` | Icons drawn with `QPainter` (gear, folder, refresh, undo) |
 | `sortiton/gui_qt/tools.py` | Qt tools page and the tool fine-tuning of the settings window |
+| `sortiton/gui_qt/fields.py` | Path edit with drag/drop and folder completion |
+| `sortiton/gui_qt/preview_table.py` | Preview table, filter proxy model and details |
+| `sortiton/gui_qt/dialogs.py` | Settings and restore dialogs |
+| `sortiton/gui_qt/rules_dialog.py` | Rules editor dialog with search and reload |
+| `sortiton/gui_qt/rules_highlighter.py` | Syntax highlighting for `my_rules.ini` |
 | `sortiton/gui_qt/runner.py` | Qt worker for runs and folder scans (`RunContext` + signals) |
-| `sortiton/gui_qt/window.py` | Qt window, settings and undo dialog |
+| `sortiton/gui_qt/window.py` | Qt window, settings state and undo flow |
 | `sortiton/gui_qt/launch.py` | Qt start-up (checks PySide6) |
 | `tools/checks.sh` | Runs every check (syntax, imports, pytest, pylint, security, CLI) |
 | `tools/build_app.sh` | Freezes the program for the release (tar.gz, `--appimage`) |
@@ -165,7 +181,8 @@ The scripts in the main folder are entry points; the logic lives in the
 ## Conventions
 
 - Target Python 3.12 or newer; the minimum supported version is declared in
-  `pyproject.toml`.
+  `pyproject.toml`. The supported Qt range starts at PySide6 6.8; the main
+  test job uses the newest release while CI also checks the 6.8 pin.
 - Every visible text lives in `sortiton/locales/`, in `en.py` **and** `de.py`
   (keep the lines aligned); `tests/test_i18n.py` enforces both catalogs and
   every `i18n.t("literal")`.
