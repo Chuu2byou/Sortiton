@@ -55,7 +55,7 @@ Notes:
   naming and dead code are not checked.
 - Markdown prose stays at 80 columns; tables and code blocks are exempt.
 - CI: `.github/workflows/pylint.yml` runs Pylint on Python 3.14 and the pytest
-  suite on Python 3.12 / 3.13 / 3.14.
+  suite on Python 3.12 and 3.14.
 - Security: `.github/workflows/security.yml` runs bandit at medium severity and
   above, pip-audit over both requirement files and detect-secrets. No CodeQL -
   code scanning is not available for private repositories, so the tools report

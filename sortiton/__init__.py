@@ -63,6 +63,7 @@ _EXPORTS: dict[str, str] = {
     "cmd_scan": "tasks",
     "cmd_sort": "tasks",
     "cmd_tags": "tasks",
+    "cmd_dedupe": "features.dedupe",
     "cmd_export": "features.export",
     "cmd_fixes": "features.fixes",
 }

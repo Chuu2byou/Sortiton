@@ -9,6 +9,9 @@ Commands:
   scan   FOLDER           only count files/albums/artists, change nothing
   rules                   show or create your own rules (my_rules.ini)
   restore                 undo the changes of an earlier run (from its journal)
+  export  FOLDER          write a report of the library (CSV/TSV/JSON)
+  fixes   CSV             apply corrections from an exported report
+  dedupe  FOLDER          find (and with --apply remove) duplicate files
 
 A preview is always the default - only ``--apply`` writes, and nothing is ever
 overwritten (collisions get " (2)", " (3)", ...). ``SORTITON_LANG=de`` switches

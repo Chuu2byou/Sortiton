@@ -4,4 +4,4 @@ PySide6>=6.8
 # Optional but recommended: reads and writes tags faster.
 # ffmpeg/ffprobe come from the distribution (see README).
 
-mutagen>=1.46
+mutagen>=1.42
