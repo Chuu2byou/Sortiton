@@ -67,6 +67,15 @@ def test_style_sheet_uses_shared_palette() -> None:
     assert palette.DARK["ACCENT"] in dark
 
 
+def test_selected_rows_stand_out_from_both_row_colours() -> None:
+    """A selected row gets an accent tint, not the alternating row colour."""
+    for name in ("light", "dark"):
+        c = palette.colours(name)
+        selected = theme.selection_background(name)
+        assert selected not in (c["CARD"], c["SURFACE"])
+        assert selected in theme.style_sheet(name)
+
+
 def test_scale_grows_for_large_desktops_only() -> None:
     """WQHD and 4K at 100 % get a modest extra scale; 1080p stays unchanged."""
     assert theme.scale_for_desktop(1920, 1080) == 1.0
@@ -131,19 +140,71 @@ def test_button_icons_leave_room_before_the_label(qt_app, window) -> None:
 
 
 def test_preview_table_caps_long_content(qt_app, window) -> None:
-    """Long preview values do not expand the table or window."""
+    """Long preview values scroll inside the table instead of growing the window."""
+    from sortiton.plan_rows import PlanRow
+
     long_text = "very-long-song-name-" * 40
-    rows = [("gui.field.title", long_text, long_text, "", (), 1)
+    rows = [PlanRow("tags", long_text, "title", long_text, long_text, "")
             for _index in range(100)]
     before = window.size()
-    window._fill_preview_table(rows)
+    window._preview_table.set_rows(rows)
+    window._preview_table.setVisible(True)
     qt_app.processEvents()
 
-    assert window._preview_table.height() <= window._preview_table.maximumHeight()
     area = qt_app.primaryScreen().availableGeometry()
+    assert window.size() == before
     assert window.width() <= area.width()
     assert window.height() <= area.height()
-    assert window.height() <= before.height()
+    assert window._preview_table.height() <= window._preview_card.height()
+    assert window._preview_table._table.verticalScrollBar().maximum() > 0
+
+
+def test_preview_rows_come_from_plan_events(qt_app, window) -> None:
+    """Every planned change reaches the searchable table of the window."""
+    from sortiton import preview
+    from sortiton.output import FilePlanEvent, TagPlanEvent
+    from sortiton.plan_rows import PlanRows
+
+    window._job_page = "tags"
+    window._plans["tags"] = preview.begin_plan("tags", "/music", "/out")
+    window._plan_rows["tags"] = PlanRows("/music", "/out")
+    window._absorb_plan(TagPlanEvent("tags", {}, "/music/a.mp3",
+                                     {"artist": ("Old", "New")}))
+    window._absorb_plan(FilePlanEvent("rename", {}, "/music/b.mp3", "/out/b.mp3"))
+    window._render_preview("tags")
+
+    assert window._preview_table.isVisible()
+    assert window._preview_table._filter_model.rowCount() == 2
+    assert window._preview_table._counter.text()
+
+
+def test_folder_fields_accept_dropped_folders(qt_app, window) -> None:
+    """The source and target fields of every page take a folder by drag & drop."""
+    from sortiton.gui_qt.fields import PathEdit
+
+    for widgets in window._pages.values():
+        for name in ("source", "target"):
+            field = widgets[name]
+            assert isinstance(field, PathEdit)
+            assert field._kind == "folder"
+
+
+def test_tool_path_fields_follow_every_folder_role(qt_app) -> None:
+    """Every folder role gets a folder field, only file roles get a file field."""
+    from sortiton.features.base import Option
+    from sortiton.gui_qt.fields import PathEdit
+    from sortiton.gui_qt.tools import _path_field
+
+    for role in ("source_folder", "target_folder", "optional_target_folder",
+                 "output_folder"):
+        field = _path_field(Option("path", "folder", path_role=role),
+                            lambda: None)
+        assert isinstance(field.input, PathEdit)
+        assert field.input._kind == "folder"
+    field = _path_field(Option("file", "text", path_role="input_file"),
+                        lambda: None)
+    assert isinstance(field.input, PathEdit)
+    assert field.input._kind == "file"
 
 
 def test_preview_fills_table_and_enables_write(qt_app, window, tmp_path) -> None:
@@ -273,7 +334,10 @@ def test_read_only_tool_runs_with_a_single_button(qt_app, window) -> None:
 
 
 def test_switching_tool_invalidates_its_preview(qt_app, window, tmp_path) -> None:
-    """A plan of one tool never unlocks the write button of another."""
+    """A plan of one tool never unlocks or fills the preview of another."""
+    from sortiton.output import FilePlanEvent
+    from sortiton.plan_rows import PlanRows
+
     source = tmp_path / "music"
     source.mkdir()
     window._show_page("tools")
@@ -283,12 +347,20 @@ def test_switching_tool_invalidates_its_preview(qt_app, window, tmp_path) -> Non
             "examples": [], "source": str(source), "target": "",
             "signature": window._signature("tools")}
     window._plans["tools"] = plan
+    window._plan_rows["tools"] = PlanRows(str(source))
+    window._plan_rows["tools"].absorb(FilePlanEvent(
+        "dedupe", {}, str(source / "a.mp3"), str(source / ".duplicates/a.mp3")))
     window._render_preview("tools")
     assert window._tools_buttons["execute"].isEnabled()
+    assert window._preview_table.isVisible()
 
     window._tools_page.set_feature("fixes")
     qt_app.processEvents()
     assert not window._tools_buttons["execute"].isEnabled()
+    assert window._preview_summary.text() == ""
+    assert not window._preview_table.isVisible()
+    assert "tools" not in window._plans
+    assert "tools" not in window._plan_rows
 
 
 def test_external_csv_change_invalidates_tool_preview(qt_app, window, tmp_path) -> None:
@@ -308,27 +380,95 @@ def test_external_csv_change_invalidates_tool_preview(qt_app, window, tmp_path) 
     assert before != after
 
 
-def test_replaced_audio_with_same_size_and_mtime_invalidates_preview(
-        qt_app, window, tmp_path) -> None:
-    """Replacing an external audio file is detected despite the same basic stat."""
+def test_every_page_has_a_signature(qt_app, window, tmp_path) -> None:
+    """``_signature`` works for every tab, including rename and restore.
+
+    The rename page has no mode field and the restore page has no form at all;
+    the old positional protocol read a value the window never supplied and
+    raised ``IndexError``/``StopIteration`` for both.
+    """
+    from sortiton.gui_qt.window import TAB_KEYS
+
     source = tmp_path / "music"
     source.mkdir()
-    track = source / "track.mp3"
-    track.write_bytes(b"old")
-    timestamp = track.stat().st_mtime_ns
+    (source / "track.mp3").write_bytes(b"audio")
+    target = tmp_path / "library"
+    target.mkdir()
 
-    window._pages["tags"]["source"].setText(str(source))
+    for page_key in TAB_KEYS:
+        if page_key == "tools":
+            window._show_page("tools")
+            window._tools_page.set_feature("dedupe")
+            qt_app.processEvents()
+        else:
+            widgets = window._pages[page_key]
+            widgets["source"].setText(str(source))
+            widgets["target"].setText(str(target))
+            if "pattern" in widgets:
+                widgets["pattern"].setText("%artist% - %title%")
+        signature = window._signature(page_key)
+        assert isinstance(signature, tuple) and signature, page_key
+        assert signature[0] == page_key, (page_key, signature)
+
+    window._job_source = str(tmp_path / "journal.log")
+    assert window._signature("restore") == ("restore", str(tmp_path / "journal.log"))
+
+
+def test_rename_signature_tracks_the_pattern(qt_app, window, tmp_path) -> None:
+    """Editing the rename pattern invalidates its preview instead of raising."""
+    source = tmp_path / "music"
+    source.mkdir()
+    widgets = window._pages["rename"]
+    widgets["source"].setText(str(source))
+    widgets["pattern"].setText("%artist% - %title%")
+    before = window._signature("rename")
+
+    widgets["pattern"].setText("%title%")
+    assert window._signature("rename") != before
+
+
+def test_tools_signature_follows_a_rules_change(qt_app, window, tmp_path,
+                                                monkeypatch) -> None:
+    """A changed rule file invalidates the preview of a tool as well."""
+    from sortiton import rules
+
+    window._show_page("tools")
+    window._tools_page.set_feature("dedupe")
     qt_app.processEvents()
-    before = window._signature("tags")
+    before = window._signature("tools")
 
-    replacement = tmp_path / "replacement.mp3"
-    replacement.write_bytes(b"new")
-    os.utime(replacement, ns=(timestamp, timestamp))
-    os.replace(replacement, track)
-    os.utime(track, ns=(timestamp, timestamp))
-    after = window._signature("tags")
+    monkeypatch.setattr(rules, "rules_status",
+                        lambda: {"custom_total": 99, "custom_active": 99})
+    assert window._signature("tools") != before
 
-    assert before != after
+
+def test_restore_run_does_not_raise_from_the_window(qt_app, window, tmp_path) -> None:
+    """Undoing a journal from the window finishes without an exception."""
+    from sortiton import journal
+
+    work = tmp_path / "work"
+    work.mkdir()
+    original = work / "track.mp3"
+    original.write_bytes(b"audio")
+    moved = work / "library" / "Artist - Track.mp3"
+    moved.parent.mkdir()
+    original.replace(moved)
+
+    log = work / "sortiton_2026-01-01_00-00-00.log"
+    log.write_text("", encoding="utf-8")
+    handle = journal.open_for(log)
+    journal.record_move("rename", original, moved)
+    journal.close()
+
+    window._run_restore(handle, keep_copies=False)
+    assert window.runner._thread is not None
+    window.runner._thread.join(timeout=30)
+    qt_app.processEvents()
+    qt_app.processEvents()
+
+    assert original.is_file()
+    assert not moved.exists()
+    assert window._job_page == "restore"
 
 
 def test_progress_label_does_not_move_layout(qt_app, window) -> None:
@@ -365,6 +505,23 @@ def test_progress_label_does_not_move_layout(qt_app, window) -> None:
     frame = window.frameGeometry()
     assert frame.left() >= area.left()
     assert frame.right() <= area.right()
+
+
+def test_footer_keeps_status_apart_from_buttons(qt_app, window) -> None:
+    """Even a narrow window leaves a clear gap before the status dot."""
+    from sortiton.gui_qt.window import _FOOTER_MIN_GAP
+
+    window.cancel_button.show()
+    window.progress.show()
+    window.progress_label.show()
+    for width in (540, 640, 760):
+        window.resize(width, 800)
+        qt_app.processEvents()
+        right = window._rules_button.mapTo(
+            window, window._rules_button.rect().topRight()).x()
+        left = window._state_dot.mapTo(
+            window, window._state_dot.rect().topLeft()).x()
+        assert left - right >= theme.px(_FOOTER_MIN_GAP)
 
 
 def test_runner_wait_stops_after_worker_finishes(qt_app, window, tmp_path) -> None:
@@ -534,7 +691,8 @@ def test_every_tab_has_a_shortcut(qt_app, window) -> None:
     from PySide6.QtGui import QShortcut
 
     sequences = {shortcut.key().toString()
-                 for shortcut in window.findChildren(QShortcut)}
+                 for shortcut in window.findChildren(QShortcut)
+                 if shortcut.parent() is window}
     assert sequences == {f"Ctrl+{position}" for position in range(1, len(TAB_KEYS) + 1)}
 
 

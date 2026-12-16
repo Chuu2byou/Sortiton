@@ -24,9 +24,9 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QScrollArea, QSplitter, QVBoxLayout, QWidget,
 )
 
 from .. import config, external, feature_form, i18n, journal, palette, preview, rules, settings
@@ -35,8 +35,11 @@ from ..core_pages import CORE_PAGES, core_page
 from ..formatting import fmt_number, pretty_path
 from ..log_history import line_marker
 from ..paths import PathProblem, check_core_paths
+from ..plan_rows import PlanRows
 from ..tasks import cmd_all, cmd_rename, cmd_restore, cmd_sort, cmd_tags
 from . import icons, theme
+from .fields import PathEdit, link_label
+from .preview_table import PreviewTable
 from .rules_dialog import RulesDialog
 from .runner import ScanRunner, TaskRunner
 from .tools import FineTuningForm, ToolsPage
@@ -53,7 +56,9 @@ STATE_VARIABLE = "SORTITON_NO_WINDOW_STATE"
 _LOG_MAX_LINES = 5000
 _LOG_TRIM_LINES = 1000
 _RECENT_LINES = 3
-_PREVIEW_TABLE_MAX_HEIGHT = 260
+
+#: Smallest free space between the footer buttons and the status cluster.
+_FOOTER_MIN_GAP = 20
 
 
 class SettingsDialog(QDialog):
@@ -309,6 +314,8 @@ class MainWindow(QMainWindow):
         self.scanner.error.connect(self._absorb_scan_error)
 
         self._plans: dict[str, dict] = {}
+        self._plan_rows: dict[str, PlanRows] = {}
+        self._shown_plan: tuple[str, PlanRows] | None = None
         self._pages: dict[str, dict[str, QWidget]] = {}
         self._holders: dict[str, QWidget] = {}
         self._tools_buttons: dict[str, QWidget] = {}
@@ -316,6 +323,7 @@ class MainWindow(QMainWindow):
         self._job_page = ""
         self._job_signature: tuple | None = None
         self._job_applied = False
+        self._job_source = ""
         self._status_state = "ready"
         self._status_rc = 0
         self._log_lines = 0
@@ -435,7 +443,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme.px(6))
 
-        heading = QLabel(i18n.t("gui.section.preview_summary"))
+        heading = QLabel(i18n.t("gui.section.preview"))
         heading.setObjectName("Section")
         layout.addWidget(heading)
 
@@ -444,32 +452,10 @@ class MainWindow(QMainWindow):
         self._preview_summary.setWordWrap(True)
         layout.addWidget(self._preview_summary)
 
-        self._preview_table = QTableWidget(0, 5)
-        self._preview_table.setHorizontalHeaderLabels([
-            i18n.t("gui.preview.column.field"), i18n.t("gui.preview.column.old"), "",
-            i18n.t("gui.preview.column.new"), i18n.t("gui.preview.column.more")])
-        self._preview_table.verticalHeader().setVisible(False)
-        self._preview_table.setAlternatingRowColors(True)
-        self._preview_table.setShowGrid(False)
-        self._preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._preview_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
-        self._preview_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._preview_table.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._preview_table.setMaximumHeight(theme.px(_PREVIEW_TABLE_MAX_HEIGHT))
-        self._preview_table.setWordWrap(False)
-        header = self._preview_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        header.resizeSection(0, theme.px(140))
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        header.resizeSection(2, theme.px(24))
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        header.resizeSection(4, theme.px(100))
+        self._preview_table = PreviewTable(self._theme)
+        self._preview_table.setVisible(False)
         layout.addWidget(self._preview_table, 1)
 
-        layout.addStretch(1)
         self._preview_hint = QLabel("")
         self._preview_hint.setObjectName("Faint")
         self._preview_hint.setWordWrap(True)
@@ -569,6 +555,8 @@ class MainWindow(QMainWindow):
         row.addWidget(self._rules_button)
         self._decorate(self._rules_button, "edit")
 
+        # Keep the status cluster clearly apart even when the window is narrow.
+        row.addSpacing(theme.px(_FOOTER_MIN_GAP))
         row.addStretch(1)
 
         status_text = i18n.t("gui.status.ready")
@@ -783,9 +771,10 @@ class MainWindow(QMainWindow):
         folders.addWidget(source_label, 0, 0, 1, 2)
         source_row = QHBoxLayout()
         source_row.setSpacing(theme.px(8))
-        source = QLineEdit()
+        source = PathEdit("folder")
         source.setPlaceholderText(i18n.t("gui.label.source_folder"))
         source.setFixedHeight(theme.control_height())
+        link_label(source_label, source, i18n.t("gui.label.source_folder"))
         change = QPushButton(i18n.t("gui.button.choose_folder"))
         change.setFixedHeight(theme.control_height())
         change.clicked.connect(lambda: self._pick_folder(source))
@@ -801,9 +790,10 @@ class MainWindow(QMainWindow):
         folders.addWidget(target_label, 2, 0, 1, 2)
         target_row = QHBoxLayout()
         target_row.setSpacing(theme.px(8))
-        target = QLineEdit()
+        target = PathEdit("folder")
         target.setPlaceholderText(i18n.t(target_key))
         target.setFixedHeight(theme.control_height())
+        link_label(target_label, target, i18n.t(target_key))
         target_change = QPushButton(i18n.t("gui.button.choose_folder"))
         target_change.setFixedHeight(theme.control_height())
         target_change.clicked.connect(lambda: self._pick_folder(target))
@@ -936,6 +926,10 @@ class MainWindow(QMainWindow):
 
     def _tools_feature_changed(self, _key: str) -> None:
         """Another tool was picked: swap its buttons and clear the old preview."""
+        # The plan of the previous tool does not describe the new one, so it
+        # must not keep the summary or rows of the preview table alive.
+        self._plans.pop("tools", None)
+        self._plan_rows.pop("tools", None)
         if self._current_page() == "tools":
             self._build_actions()
         self._refresh_preview_states()
@@ -1082,6 +1076,12 @@ class MainWindow(QMainWindow):
             return "-"
 
     def _signature(self, page_key: str) -> tuple:
+        """The current form state of one page as a comparable tuple.
+
+        The values are passed by name, so a page that gains or loses an option
+        cannot shift the meaning of the others.  Pages without a form of their
+        own (restore) get a signature of their own kind instead of raising.
+        """
         rules_id = (self._rules_fingerprint(), rules.rules_status()["custom_total"])
         if page_key == "tools":
             feature = self._tools_page.feature()
@@ -1095,23 +1095,27 @@ class MainWindow(QMainWindow):
                     elif option.path_role == "source_folder":
                         external_ids.append(
                             self._folder_fingerprint(str(values.get(option.name) or "")))
-            form_values = self._tools_page.signature_values() + (tuple(external_ids),)
-            return preview.signature(
-                "tools", form_values,
-                rules_id)
+            form = self._tools_page.signature_values() + (tuple(external_ids),)
+            return preview.signature("tools", {"form": form}, rules_id)
+        if page_key == "restore":
+            return preview.signature("restore", {"journal": self._job_source})
         page = core_page(page_key)
+        if page is None:
+            return (page_key,)
         widgets = self._pages[page_key]
-        values = [widgets["source"].text(), widgets["target"].text()]
+        values: dict[str, object] = {
+            "source": widgets["source"].text(),
+            "target": widgets["target"].text(),
+            "external": (self._folder_fingerprint(widgets["source"].text()),
+                         self._folder_fingerprint(widgets["target"].text())),
+        }
         if page.show_mode:
-            values.append(widgets["mode"].currentData())
+            values["mode"] = widgets["mode"].currentData()
         if page.show_pattern:
-            values.append(widgets["pattern"].text())
+            values["pattern"] = widgets["pattern"].text()
         if any(option.name == "track_format" for option in page.options):
-            values.append(self._track_format)
-        external_id = ("external",
-                       self._folder_fingerprint(widgets["source"].text()),
-                       self._folder_fingerprint(widgets["target"].text()))
-        return preview.signature(page_key, tuple(values), rules_id + (external_id,))
+            values["track_format"] = self._track_format
+        return preview.signature(page_key, values, rules_id)
 
     def _preview_ready(self, page_key: str) -> bool:
         plan = self._plans.get(page_key)
@@ -1134,11 +1138,11 @@ class MainWindow(QMainWindow):
             # A read-only tool has no plan: explain that instead of a table.
             self._preview_summary.setText(i18n.t("gui.job." + self._tools_key()))
             self._preview_hint.setText(i18n.t("gui.tools.readonly_note"))
-            self._fill_preview_table(())
+            self._show_plan_rows("")
             return
         state = preview.view(self._plans.get(page_key), self._preview_ready(page_key),
                              self.runner.running, page_key == self._job_page,
-                             i18n.t, fmt_number, pretty_path)
+                             i18n.t, fmt_number)
         button = self._page_buttons(page_key).get("execute")
         if button is not None:
             button.setEnabled(state.enabled)
@@ -1152,30 +1156,34 @@ class MainWindow(QMainWindow):
             self._preview_summary.setText(state.summary)
             self._preview_hint.setText(
                 "" if state.state == "ready" else i18n.t("gui.preview.stale"))
-        self._fill_preview_table(state.rows)
-        if state.state == "ready" and not state.rows:
+        self._show_plan_rows("" if state.state == "running" else page_key)
+        if state.state == "ready" and not state.has_rows:
             self._preview_hint.setText(i18n.t("gui.preview.unchanged"))
 
-    def _fill_preview_table(self, rows) -> None:
-        colours = palette.colours(self._theme)
-        self._preview_table.setVisible(bool(rows))
-        self._preview_table.setRowCount(len(rows))
-        for index, (field, old, new, extra, _details, _total) in enumerate(rows):
-            for column, text in enumerate((field, old, "→", new, extra)):
-                item = QTableWidgetItem(str(text))
-                item.setToolTip(str(text))
-                if column == 3:
-                    item.setForeground(QColor(colours["GREEN"]))
-                elif column == 2:
-                    item.setForeground(QColor(colours["TEXT_FAINT"]))
-                elif column in (0, 1):
-                    item.setForeground(QColor(colours["TEXT_MUTED"]))
-                else:
-                    item.setForeground(QColor(colours["TEXT_FAINT"]))
-                self._preview_table.setItem(index, column, item)
+    def _show_plan_rows(self, page_key: str) -> None:
+        """Show every recorded change of one page; no page clears the table."""
+        plan_rows = self._plan_rows.get(page_key) if page_key else None
+        if plan_rows is None or not plan_rows.rows:
+            if self._shown_plan is not None:
+                self._preview_table.clear()
+                self._preview_table.setVisible(False)
+                self._shown_plan = None
+            return
+        if (self._shown_plan is not None and self._shown_plan[0] == page_key
+                and self._shown_plan[1] is plan_rows):
+            return  # Same plan: keep the user's search, filter and selection.
+        if self._shown_plan is None or self._shown_plan[0] != page_key:
+            self._preview_table.clear()  # A new page starts without an old filter.
+        # A new PlanRows object starts with every run, so identity marks new data.
+        self._preview_table.set_rows(plan_rows.rows, plan_rows.count())
+        self._preview_table.setVisible(True)
+        self._shown_plan = (page_key, plan_rows)
 
     def _absorb_plan(self, event) -> None:
         preview.absorb_plan(self._plans.get(self._job_page), event)
+        plan_rows = self._plan_rows.get(self._job_page)
+        if plan_rows is not None:
+            plan_rows.absorb(event)
 
     def _absorb_stats(self, kind: str, values: dict) -> None:
         if kind == "scan":
@@ -1522,9 +1530,10 @@ class MainWindow(QMainWindow):
     def _start(self, page_key: str, description: str, function, args,
                last_path: str, source: str, target: str) -> None:
         self._job_page = page_key
+        self._job_source = source
         self._plans[page_key] = preview.begin_plan(page_key, source, target)
-        known = page_key in self._pages or page_key == "tools"
-        self._job_signature = self._signature(page_key) if known else None
+        self._plan_rows[page_key] = PlanRows(source, target)
+        self._job_signature = self._signature(page_key)
         self._job_applied = bool(getattr(args, "apply", False))
         self._set_buttons(False)
         self.cancel_button.show()
@@ -1561,14 +1570,16 @@ class MainWindow(QMainWindow):
                 self.status_label.setText(status_full)
             return
         width = self.width()
-        if width >= theme.px(1000):
+        if width >= theme.px(1500):
             status_width, progress_width, label_width = 70, 220, 320
+        elif width >= theme.px(1150):
+            status_width, progress_width, label_width = 60, 170, 260
         elif width >= theme.px(800):
-            status_width, progress_width, label_width = 60, 180, 240
+            status_width, progress_width, label_width = 55, 130, 150
         elif width >= theme.px(600):
-            status_width, progress_width, label_width = 55, 150, 160
+            status_width, progress_width, label_width = 50, 110, 100
         else:
-            status_width, progress_width, label_width = 48, 120, 80
+            status_width, progress_width, label_width = 48, 90, 60
         self.status_label.setFixedWidth(theme.px(status_width))
         self.progress.setFixedWidth(theme.px(progress_width))
         self.progress_label.setFixedWidth(theme.px(label_width))
@@ -1683,10 +1694,8 @@ class MainWindow(QMainWindow):
     def _absorb_scan_error(self, text: str) -> None:
         self._log_line(i18n.t("gui.log.error", text=text))
 
-    def _scan_finished(self, scan_id: int, rc: int | None = None) -> None:
-        if rc is None:
-            rc = scan_id
-        elif scan_id != self._active_scan_id:
+    def _scan_finished(self, scan_id: int, rc: int) -> None:
+        if scan_id != self._active_scan_id:
             return
         self._active_scan_id = 0
         self._scan_page = ""
@@ -1798,6 +1807,7 @@ class MainWindow(QMainWindow):
     def _apply_theme(self, scheme: str | None = None) -> None:
         self._theme = scheme if scheme is not None else palette.resolve_theme()
         theme.apply(self._app(), self._theme)
+        self._preview_table.set_theme(self._theme)
         self._apply_button_icons()
         self._refresh_preview_states()
         if self._last_result_kind:
@@ -1821,8 +1831,10 @@ class MainWindow(QMainWindow):
             widgets["title"].setText(i18n.t("gui.tab." + page.key))
             widgets["source_label"].setText(i18n.t("gui.label.source_folder"))
             widgets["source"].setPlaceholderText(i18n.t("gui.label.source_folder"))
+            widgets["source"].setAccessibleName(i18n.t("gui.label.source_folder"))
             widgets["target_label"].setText(i18n.t(widgets["target_key"]))
             widgets["target"].setPlaceholderText(i18n.t(widgets["target_key"]))
+            widgets["target"].setAccessibleName(i18n.t(widgets["target_key"]))
             widgets["source_change"].setText(i18n.t("gui.button.choose_folder"))
             widgets["target_change"].setText(i18n.t("gui.button.choose_folder"))
             widgets["refresh"].setText(i18n.t("gui.button.refresh"))
@@ -1834,9 +1846,7 @@ class MainWindow(QMainWindow):
                 widgets["mode"].setItemText(1, i18n.t("gui.mode.move"))
             if "pattern_hint" in widgets:
                 widgets["pattern_hint"].setText(i18n.t("gui.hint.rename_placeholders"))
-        self._preview_table.setHorizontalHeaderLabels([
-            i18n.t("gui.preview.column.field"), i18n.t("gui.preview.column.old"), "",
-            i18n.t("gui.preview.column.new"), i18n.t("gui.preview.column.more")])
+        self._preview_table.retranslate()
         self._settings_button.setText(i18n.t("gui.button.settings"))
         self._rules_button.setText(i18n.t("gui.button.custom_rules"))
         self.cancel_button.setText(i18n.t("gui.button.cancel"))
