@@ -134,22 +134,36 @@ class PlanFilterModel(QSortFilterProxyModel):
         """Whether the search or the step filter restricts the rows."""
         return bool(self._search) or self._step is not None
 
+    def _begin_filter_change(self) -> None:
+        """Start a batched filter change (Qt 6.10+); older Qt invalidates at once."""
+        begin = getattr(self, "beginFilterChange", None)
+        if callable(begin):
+            begin()
+
+    def _end_filter_change(self) -> None:
+        """Finish a filter change, falling back to ``invalidateFilter`` on Qt 6.8."""
+        end = getattr(self, "endFilterChange", None)
+        if callable(end):
+            end()
+        else:
+            self.invalidateFilter()
+
     def set_search(self, text: str) -> None:
         """Filter for a case-insensitive substring in path, old or new."""
         text = text.casefold()
         if text == self._search:
             return
-        self.beginFilterChange()
+        self._begin_filter_change()
         self._search = text
-        self.endFilterChange()
+        self._end_filter_change()
 
     def set_step(self, step: str | None) -> None:
         """Show only one step (``None`` shows every step)."""
         if step == self._step:
             return
-        self.beginFilterChange()
+        self._begin_filter_change()
         self._step = step
-        self.endFilterChange()
+        self._end_filter_change()
 
     def filterAcceptsRow(self, source_row: int,  # noqa: N802 (Qt naming)
                          source_parent: QModelIndex) -> bool:

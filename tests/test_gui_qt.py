@@ -780,3 +780,163 @@ def test_log_view_replaces_the_result_row(qt_app, window) -> None:
     window._show_result_view()
     qt_app.processEvents()
     assert not window._log_view.isVisible()
+
+
+def test_settings_dialog_loads_tool_versions_asynchronously(qt_app, window, monkeypatch):
+    """Opening settings never waits for slow external version probes."""
+    import threading
+    import time
+
+    from sortiton import external
+    from sortiton.gui_qt.window import SettingsDialog
+
+    seen: list[bool] = []
+    release = threading.Event()
+
+    def slow_version(_tool):
+        seen.append(threading.current_thread() is threading.main_thread())
+        release.wait(timeout=5)
+        return "1.2.3"
+
+    monkeypatch.setattr(external, "available", lambda _tool: True)
+    monkeypatch.setattr(external, "version", slow_version)
+    started = time.monotonic()
+    dialog = SettingsDialog(window)
+    elapsed = time.monotonic() - started
+    try:
+        assert elapsed < 2.0, elapsed
+        deadline = time.monotonic() + 2.0
+        while not seen and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert seen and not any(seen), seen
+        release.set()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            qt_app.processEvents()
+            pills = list(dialog._tool_pill_widgets.values())
+            if pills and all("1.2.3" in pill.text() for pill in pills):
+                break
+            time.sleep(0.01)
+        pills = list(dialog._tool_pill_widgets.values())
+        assert pills
+        assert all("1.2.3" in pill.text() for pill in pills)
+    finally:
+        release.set()
+        dialog.deleteLater()
+
+
+def test_tools_page_emits_feature_changed_once(qt_app, window):
+    """Switching or retranslating emits one featureChanged only when needed."""
+    page = window._tools_page
+    seen: list[str] = []
+    page.featureChanged.connect(seen.append)
+    target = "dedupe" if page.feature().key != "dedupe" else "export"
+    page.set_feature(target)
+    assert seen == [target]
+    seen.clear()
+    page.retranslate()
+    assert seen == []
+
+
+def test_make_field_keeps_zero_and_negative_ranges_and_defaults(qt_app):
+    """Spin boxes must not turn a zero/negative minimum or default into 0."""
+    from sortiton.features.base import Feature, Option
+    from sortiton.gui_qt.tools import make_field
+
+    feature = Feature(key="probe", title_key="", help_key="",
+                      run=lambda _args: 0, options=())
+    integer = Option("level", "int", default=-5, minimum=-10, maximum=5)
+    field = make_field(feature, integer, lambda: None)
+    assert field.read() == -5
+    field.write(0)
+    assert field.read() == 0
+    field.write(-3)
+    assert field.read() == -3
+
+    ratio = Option("ratio", "float", default=0.0, minimum=-1.0, maximum=1.0)
+    field = make_field(feature, ratio, lambda: None)
+    assert field.read() == 0.0
+    field.write(-0.5)
+    assert abs(field.read() + 0.5) < 1e-9
+
+
+def test_restore_dialog_shows_paths_and_move_endpoints(qt_app, window, tmp_path,
+                                                      monkeypatch):
+    """The plan names both endpoints for moves/copies, not an empty path."""
+    import json
+
+    from sortiton import journal
+    from sortiton.gui_qt.window import RestoreDialog
+
+    path = tmp_path / "sortiton_2026-01-01_00-00-00.jsonl"
+    song = tmp_path / "song.flac"
+    original = tmp_path / "original.mp3"
+    copy = tmp_path / "library" / "copy.mp3"
+    events = [
+        {"v": 1, "ts": "2026-01-01 00:00:00", "op": "run", "status": "start",
+         "argv": [], "cwd": str(tmp_path)},
+        {"v": 1, "op": "tags", "path": str(song),
+         "before": {"artist": "Old"}, "after": {"artist": "New"}},
+        {"v": 1, "op": "copy", "source": str(original), "target": str(copy),
+         "mode": "copy"},
+    ]
+    path.write_text("\n".join(json.dumps(event) for event in events) + "\n",
+                    encoding="utf-8")
+    monkeypatch.setattr(journal, "find_journals", lambda limit=None: [path])
+    dialog = RestoreDialog(window)
+    dialog._show_plan(0)
+    text = dialog.plan.toPlainText()
+    assert f"tags  {song}" in text
+    assert f"copy  {original}  ->  {copy}" in text
+    assert dialog.undo_button.isEnabled()
+    dialog.deleteLater()
+
+
+def test_restore_dialog_refuses_a_newer_journal_schema(qt_app, window, tmp_path,
+                                                       monkeypatch):
+    """A journal from a newer schema cannot be undone from the dialog."""
+    import json
+
+    from sortiton import i18n, journal
+    from sortiton.gui_qt.window import RestoreDialog
+
+    path = tmp_path / "sortiton_2026-01-01_00-00-00.jsonl"
+    events = [
+        {"v": 99, "ts": "2026-01-01 00:00:00", "op": "run", "status": "start",
+         "argv": [], "cwd": str(tmp_path)},
+        {"v": 99, "op": "rename", "source": str(tmp_path / "a.mp3"),
+         "target": str(tmp_path / "b.mp3")},
+    ]
+    path.write_text("\n".join(json.dumps(event) for event in events) + "\n",
+                    encoding="utf-8")
+    monkeypatch.setattr(journal, "find_journals", lambda limit=None: [path])
+    dialog = RestoreDialog(window)
+    dialog._show_plan(0)
+    expected = i18n.t("restore.error.schema", version=99,
+                      known=journal.SCHEMA).strip()
+    assert dialog.summary.text() == expected
+    assert expected in dialog.journals.item(0).text()
+    assert dialog.plan.toPlainText() == ""
+    assert not dialog.undo_button.isEnabled()
+    dialog._undo()
+    assert not dialog.undo_button.isEnabled()
+    dialog.deleteLater()
+
+
+def test_runner_reports_cancelled_as_130(qt_app, tmp_path):
+    """Cancelled is not an unexpected crash (rc 99) but exit code 130."""
+    from sortiton.cancel import Cancelled
+    from sortiton.gui_qt.runner import TaskRunner
+
+    def cancel(_args):
+        raise Cancelled
+
+    runner = TaskRunner()
+    results: list[int] = []
+    runner.finished.connect(results.append)
+    assert runner.start("cancel", cancel, SimpleNamespace(), tmp_path / "run")
+    assert runner.wait(5)
+    qt_app.processEvents()
+    qt_app.processEvents()
+    assert results == [130], results
+    runner.deleteLater()

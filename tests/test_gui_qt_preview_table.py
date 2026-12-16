@@ -333,3 +333,28 @@ def test_hundred_thousand_rows_do_not_grow(qt_app):
     table.set_rows(rows)
     assert table._filter_model.rowCount() == 100_000
     assert table._table.minimumSizeHint().height() < 200
+
+
+def test_filter_falls_back_to_invalidate_filter_on_qt_68(qt_app, monkeypatch):
+    """Without begin/endFilterChange (Qt 6.8), filters call invalidateFilter."""
+    model = PlanTableModel()
+    model.set_rows(_rows())
+    proxy = PlanFilterModel()
+    proxy.setSourceModel(model)
+    monkeypatch.setattr(PlanFilterModel, "beginFilterChange", None, raising=False)
+    monkeypatch.setattr(PlanFilterModel, "endFilterChange", None, raising=False)
+    invalidated: list[bool] = []
+    original = proxy.invalidateFilter
+
+    def record():
+        invalidated.append(True)
+        original()
+
+    monkeypatch.setattr(proxy, "invalidateFilter", record)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        proxy.set_search("NEW")
+        proxy.set_step("tags")
+    assert proxy.rowCount() == 2
+    assert len(invalidated) == 2

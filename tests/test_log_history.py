@@ -22,3 +22,12 @@ def test_log_marker_precedence():
     assert line_marker("Fertig. ->") == "ok"
     assert line_marker("VORSCHAU") == "info"
     assert line_marker("normal") is None
+
+
+def test_recent_returns_newest_meaningful_lines():
+    history = LogHistory()
+    for line in ("======", "", "first", "----", "x" * 70):
+        history.append(line)
+    assert history.recent(2) == ["first", "x" * 46]
+    assert history.recent(3) == ["first", "x" * 46]
+    assert history.recent(0) == []

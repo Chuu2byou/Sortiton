@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QObject, QSize, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel,
     QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
@@ -15,6 +16,12 @@ from .. import external, i18n, journal, settings
 from . import theme
 from .tools import FineTuningForm
 from .widgets import Combo, Pill
+
+
+class _ToolVersionBridge(QObject):
+    """Carries version strings from the lookup thread to the GUI thread."""
+
+    ready = Signal(str, str)
 
 
 class SettingsDialog(QDialog):
@@ -44,6 +51,10 @@ class SettingsDialog(QDialog):
             self.track_format.addItem(i18n.t("gui.number." + value), value)
         self.track_format.setCurrentIndex(
             max(0, self.track_format.findData(settings.resolve_track_format())))
+
+        self._tool_pill_widgets: dict[str, Pill] = {}
+        self._tool_versions = _ToolVersionBridge(self)
+        self._tool_versions.ready.connect(self._apply_tool_version)
 
         body = QWidget()
         body.setObjectName("Card")
@@ -106,21 +117,47 @@ class SettingsDialog(QDialog):
         return label
 
     def _tool_pills(self) -> QHBoxLayout:
-        """Show which external programs the features can use right now."""
+        """Show which external programs the features can use right now.
+
+        The version probes run in the background so opening the settings never
+        waits for slow or hanging programs.
+        """
         row = QHBoxLayout()
         row.setSpacing(theme.px(8))
+        pending = []
         for tool in external.TOOLS:
             if external.available(tool):
-                version = external.version(tool)
-                text = (i18n.t("gui.chip.tool_ok", tool=tool.key, version=version)
-                        if version else
-                        i18n.t("gui.chip.tool_ok_noversion", tool=tool.key))
-                row.addWidget(Pill(text, "ok"))
+                pill = Pill(i18n.t("gui.chip.tool_ok_noversion", tool=tool.key), "ok")
+                self._tool_pill_widgets[tool.key] = pill
+                row.addWidget(pill)
+                pending.append(tool)
             else:
                 row.addWidget(Pill(i18n.t("gui.chip.tool_missing", tool=tool.key),
                                    "warn"))
         row.addStretch(1)
+        if pending:
+            threading.Thread(target=self._load_tool_versions, args=(pending,),
+                             name="sortiton-tool-versions", daemon=True).start()
         return row
+
+    def _load_tool_versions(self, tools) -> None:
+        """Probe tool versions off the GUI thread and publish them via signal."""
+        for tool in tools:
+            version = external.version(tool)
+            try:
+                self._tool_versions.ready.emit(tool.key, version)
+            except RuntimeError:
+                return
+
+    def _apply_tool_version(self, key: str, version: str) -> None:
+        """Update one tool pill once its version arrives."""
+        pill = self._tool_pill_widgets.get(key)
+        if pill is None:
+            return
+        text = (i18n.t("gui.chip.tool_ok", tool=key, version=version)
+                if version else
+                i18n.t("gui.chip.tool_ok_noversion", tool=key))
+        pill.set_text(text, "ok")
 
     def tool_values(self) -> dict[str, str]:
         """The fine-tuning values for the ``[tools]`` section."""
@@ -199,8 +236,13 @@ class RestoreDialog(QDialog):
             return
         for path in self._paths:
             header = journal.read_header(path)
-            counts = journal.summarize(journal.plan_restore(path))
-            summary = ", ".join(f"{op} {count}" for op, count in counts.items())
+            version = journal.schema_version(path)
+            if version > journal.SCHEMA:
+                summary = i18n.t("restore.error.schema", version=version,
+                                 known=journal.SCHEMA).strip()
+            else:
+                counts = journal.summarize(journal.plan_restore(path))
+                summary = ", ".join(f"{op} {count}" for op, count in counts.items())
             item = QListWidgetItem(f"{path.name}\n{str(header.get('ts', ''))[:16]}"
                                    f"  {summary}")
             item.setSizeHint(QSize(0, theme.px(44)))
@@ -211,7 +253,16 @@ class RestoreDialog(QDialog):
         if not 0 <= row < len(self._paths):
             self.undo_button.setEnabled(False)
             return
-        events = journal.plan_restore(self._paths[row])
+        path = self._paths[row]
+        version = journal.schema_version(path)
+        if version > journal.SCHEMA:
+            self.summary.setText(
+                i18n.t("restore.error.schema", version=version,
+                       known=journal.SCHEMA).strip())
+            self.plan.setPlainText("")
+            self.undo_button.setEnabled(False)
+            return
+        events = journal.plan_restore(path)
         if not events:
             self.summary.setText(i18n.t("gui.restore.empty"))
             self.plan.setPlainText("")
@@ -222,7 +273,15 @@ class RestoreDialog(QDialog):
         self.summary.setText(i18n.t("gui.restore.summary", total=len(events), parts=parts))
         lines = []
         for event in events[:200]:
-            lines.append(f"{event.get('op', '')}  {event.get('path', '')}")
+            location = event.get("path")
+            if not location:
+                source = str(event.get("source") or "")
+                target = str(event.get("target") or "")
+                if source and target:
+                    location = f"{source}  ->  {target}"
+                else:
+                    location = source or target
+            lines.append(f"{event.get('op', '')}  {location or ''}")
         if len(events) > 200:
             lines.append(i18n.t("gui.restore.more", count=len(events) - 200))
         self.plan.setPlainText("\n".join(lines))
@@ -233,6 +292,13 @@ class RestoreDialog(QDialog):
         if not 0 <= row < len(self._paths):
             return
         path = self._paths[row]
+        version = journal.schema_version(path)
+        if version > journal.SCHEMA:
+            self.summary.setText(
+                i18n.t("restore.error.schema", version=version,
+                       known=journal.SCHEMA).strip())
+            self.undo_button.setEnabled(False)
+            return
         events = journal.plan_restore(path)
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)

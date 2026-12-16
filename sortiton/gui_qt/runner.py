@@ -66,6 +66,9 @@ class TaskRunner(QObject):
                             output.message(i18n.t("journal.error.open"))
                             return 2
                     rc = function(args)
+                except Cancelled:
+                    output.message(i18n.t("task.cancelled"))
+                    rc = 130
                 except Exception:
                     output.message(i18n.t("gui.log.error", text=traceback.format_exc()))
                     rc = 99

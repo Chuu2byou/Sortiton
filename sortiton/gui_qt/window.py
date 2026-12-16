@@ -34,7 +34,7 @@ from .. import config, feature_form, i18n, palette, preview, rules, settings
 from ..core_features import PATTERN_DEFAULT
 from ..core_pages import CORE_PAGES, core_page
 from ..formatting import fmt_number, pretty_path
-from ..log_history import line_marker
+from ..log_history import LogHistory, line_marker
 from ..paths import PathProblem, check_core_paths
 from ..plan_rows import PlanRows
 from ..tasks import cmd_all, cmd_rename, cmd_restore, cmd_sort, cmd_tags
@@ -100,7 +100,7 @@ class MainWindow(QMainWindow):
         self._status_state = "ready"
         self._status_rc = 0
         self._log_lines = 0
-        self._history: list[str] = []
+        self._history = LogHistory()
         self._backup = settings.resolve_backup()
         self._track_format = settings.resolve_track_format()
         self._theme = palette.resolve_theme()
@@ -1088,14 +1088,7 @@ class MainWindow(QMainWindow):
             self._counters.addWidget(line)
 
     def _refresh_recent(self) -> None:
-        kept = []
-        for line in self._history:
-            text = line.strip()
-            if not text or set(text) <= set("=#-"):
-                continue
-            kept.append(text)
-        kept = kept[-_RECENT_LINES:]
-        self._recent.setText("\n".join(line[:46] for line in kept))
+        self._recent.setText("\n".join(self._history.recent(_RECENT_LINES)))
 
     # --- running ----------------------------------------------------------
     def _core_paths_ok(self, page_key: str, source: str, target: str,
@@ -1542,8 +1535,6 @@ class MainWindow(QMainWindow):
     # --- log --------------------------------------------------------------
     def _log_line(self, line: str = "") -> None:
         self._history.append(line)
-        if len(self._history) > 2000:
-            del self._history[:1000]
         if not hasattr(self, "logbox"):
             return
         marker = line_marker(line)

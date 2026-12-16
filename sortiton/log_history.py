@@ -27,6 +27,21 @@ class LogHistory:
         """Return a copy of the history."""
         return self._lines.copy()
 
+    def recent(self, limit: int = 3) -> list[str]:
+        """The newest non-empty, non-separator lines (oldest first)."""
+        if limit <= 0:
+            return []
+        kept: list[str] = []
+        for line in reversed(self._lines):
+            text = line.strip()
+            if not text or set(text) <= set("=#-"):
+                continue
+            kept.append(text[:46])
+            if len(kept) >= limit:
+                break
+        kept.reverse()
+        return kept
+
 
 def line_marker(line: str) -> str | None:
     """Determine the display colour for a log line."""

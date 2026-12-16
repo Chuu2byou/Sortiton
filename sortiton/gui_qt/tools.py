@@ -66,11 +66,11 @@ class OptionField:
         if option.kind == "bool":
             self.input.setChecked(bool(value))
         elif option.kind == "int":
-            self.input.setValue(int(float(value if value is not None
-                                         else option.default or 0)))
+            raw = value if value is not None else option.default
+            self.input.setValue(int(float(raw if raw is not None else 0)))
         elif option.kind == "float":
-            self.input.setValue(float(value if value is not None
-                                      else option.default or 0.0))
+            raw = value if value is not None else option.default
+            self.input.setValue(float(raw if raw is not None else 0.0))
         elif option.kind == "choice":
             self.input.setCurrentIndex(max(0, self.input.findData(value)))
         else:
@@ -107,9 +107,11 @@ def make_field(feature: Feature, option: Option,
         return OptionField(option, box, box, concise=concise)
     if option.kind == "int":
         spin = QSpinBox()
-        spin.setRange(int(option.minimum or 0),
-                      int(option.maximum if option.maximum is not None else _INT_MAX))
-        spin.setValue(int(option.default or 0))
+        minimum = int(option.minimum) if option.minimum is not None else 0
+        maximum = int(option.maximum) if option.maximum is not None else _INT_MAX
+        default = int(option.default) if option.default is not None else 0
+        spin.setRange(minimum, maximum)
+        spin.setValue(default)
         spin.setFixedHeight(theme.control_height())
         # No arrow buttons: they take too much room next to the value.  The
         # number stays editable with the keyboard and the scroll wheel, like a
@@ -121,9 +123,11 @@ def make_field(feature: Feature, option: Option,
         spin = QDoubleSpinBox()
         spin.setDecimals(2)
         spin.setSingleStep(_FLOAT_STEP)
-        spin.setRange(float(option.minimum or 0.0),
-                      float(option.maximum if option.maximum is not None else 1.0))
-        spin.setValue(float(option.default or 0.0))
+        minimum = float(option.minimum) if option.minimum is not None else 0.0
+        maximum = float(option.maximum) if option.maximum is not None else 1.0
+        default = float(option.default) if option.default is not None else 0.0
+        spin.setRange(minimum, maximum)
+        spin.setValue(default)
         spin.setFixedHeight(theme.control_height())
         spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
         spin.valueChanged.connect(lambda _value: on_change())
@@ -355,7 +359,7 @@ class ToolsPage(QWidget):
         if opener is not None:
             opener()
 
-    def _show(self, key: str) -> None:
+    def _show(self, key: str, *, emit: bool = True) -> None:
         """Show the form of ``key`` and hide the others."""
         if not key:
             return
@@ -369,7 +373,8 @@ class ToolsPage(QWidget):
                 i18n.t("gui.tools.badge.writes" if feature.writes
                        else "gui.tools.badge.readonly"),
                 "warn" if feature.writes else "ok")
-        self.featureChanged.emit(key)
+        if emit:
+            self.featureChanged.emit(key)
 
     # --- public API -------------------------------------------------------
     def feature(self) -> Feature | None:
@@ -384,7 +389,9 @@ class ToolsPage(QWidget):
                       if feature.key == key), -1)
         if index < 0:
             return
+        self._picker.blockSignals(True)
         self._picker.setCurrentIndex(index)
+        self._picker.blockSignals(False)
         self._show(key)
 
     def values(self) -> dict[str, object]:
@@ -462,7 +469,7 @@ class ToolsPage(QWidget):
         for feature in FEATURES:
             for field in self._fields[feature.key].values():
                 field.retranslate(feature)
-        self._show(self._feature_key)
+        self._show(self._feature_key, emit=False)
 
 
 class FineTuningForm(QWidget):
