@@ -380,6 +380,29 @@ def test_external_csv_change_invalidates_tool_preview(qt_app, window, tmp_path) 
     assert before != after
 
 
+def test_replaced_audio_with_same_size_and_mtime_invalidates_preview(
+        qt_app, window, tmp_path) -> None:
+    """Replacing an external audio file is detected despite the same basic stat."""
+    source = tmp_path / "music"
+    source.mkdir()
+    track = source / "track.mp3"
+    track.write_bytes(b"old")
+    timestamp = track.stat().st_mtime_ns
+
+    window._pages["tags"]["source"].setText(str(source))
+    qt_app.processEvents()
+    before = window._signature("tags")
+
+    replacement = tmp_path / "replacement.mp3"
+    replacement.write_bytes(b"new")
+    os.utime(replacement, ns=(timestamp, timestamp))
+    os.replace(replacement, track)
+    os.utime(track, ns=(timestamp, timestamp))
+    after = window._signature("tags")
+
+    assert before != after
+
+
 def test_every_page_has_a_signature(qt_app, window, tmp_path) -> None:
     """``_signature`` works for every tab, including rename and restore.
 

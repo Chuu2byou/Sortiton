@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -59,6 +60,9 @@ _RECENT_LINES = 3
 
 #: Smallest free space between the footer buttons and the status cluster.
 _FOOTER_MIN_GAP = 20
+
+#: Seconds a folder/file fingerprint stays valid while the user types.
+FINGERPRINT_TTL = 2.0
 
 
 class SettingsDialog(QDialog):
@@ -341,6 +345,7 @@ class MainWindow(QMainWindow):
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(400)
         self._save_timer.timeout.connect(self._save_folders)
+        self._fingerprint_cache: dict[tuple[str, str], tuple[tuple, float, str]] = {}
 
         self._load_window_icon()
         self._build()
@@ -1028,10 +1033,46 @@ class MainWindow(QMainWindow):
         except OSError:
             return "-"
 
-    def _file_fingerprint(self, path: str) -> str:
-        """Hash an external input file so stale previews become invalid."""
+    def _cached_fingerprint(self, kind: str, path: str, compute) -> str:
+        """Memoise an expensive fingerprint behind a cheap validity check.
+
+        ``_signature`` runs on every keystroke; walking a 20k-file library or
+        hashing a large CSV each time made typing lag by hundreds of
+        milliseconds.  The cached value is reused only while the cheap guard
+        (the stat of the folder or file itself) is unchanged and the entry is
+        younger than :data:`FINGERPRINT_TTL`, so an edit is still noticed
+        immediately and a change deeper in the tree within a couple of
+        seconds.  A run start or end clears the cache entirely.
+        """
         if not path:
             return "-"
+        key = (kind, path)
+        guard = self._fingerprint_guard(kind, path)
+        now = time.monotonic()
+        cached = self._fingerprint_cache.get(key)
+        if (cached is not None and cached[0] == guard
+                and now - cached[1] < FINGERPRINT_TTL):
+            return cached[2]
+        value = compute(path)
+        self._fingerprint_cache[key] = (guard, now, value)
+        return value
+
+    @staticmethod
+    def _fingerprint_guard(kind: str, path: str) -> tuple:
+        """Cheap stat that changes whenever the fingerprint would change."""
+        try:
+            stat = Path(path).expanduser().stat()
+        except OSError:
+            return ()
+        if kind == "file":
+            return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        return (stat.st_mtime_ns, stat.st_ino)
+
+    def _file_fingerprint(self, path: str) -> str:
+        """Hash an external input file so stale previews become invalid."""
+        return self._cached_fingerprint("file", path, self._hash_file)
+
+    def _hash_file(self, path: str) -> str:
         candidate = Path(path).expanduser()
         try:
             digest = hashlib.sha256()
@@ -1045,8 +1086,9 @@ class MainWindow(QMainWindow):
 
     def _folder_fingerprint(self, folder: str) -> str:
         """Track audio files so changes outside the Qt fields invalidate previews."""
-        if not folder:
-            return "-"
+        return self._cached_fingerprint("folder", folder, self._hash_folder)
+
+    def _hash_folder(self, folder: str) -> str:
         root = Path(folder).expanduser()
         if not root.is_dir():
             return "-"
@@ -1533,6 +1575,7 @@ class MainWindow(QMainWindow):
         self._job_source = source
         self._plans[page_key] = preview.begin_plan(page_key, source, target)
         self._plan_rows[page_key] = PlanRows(source, target)
+        self._fingerprint_cache.clear()
         self._job_signature = self._signature(page_key)
         self._job_applied = bool(getattr(args, "apply", False))
         self._set_buttons(False)
@@ -1640,6 +1683,7 @@ class MainWindow(QMainWindow):
         self.cancel_button.hide()
         preview.finish(self._plans, self._job_page, self._job_signature,
                        self._job_applied, rc)
+        self._fingerprint_cache.clear()
         self._set_buttons(True)
         self._refresh_preview_states()
         colours = palette.colours(self._theme)
