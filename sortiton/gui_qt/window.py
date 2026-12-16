@@ -109,6 +109,7 @@ class MainWindow(QMainWindow):
         self._last_export: Path | None = None
         self._scan_page = ""
         self._active_scan_id = 0
+        self._folder_counts: dict[str, dict] = {}
         self._switching = False
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -217,9 +218,9 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme.px(6))
 
-        heading = QLabel(i18n.t("gui.section.preview"))
-        heading.setObjectName("Section")
-        layout.addWidget(heading)
+        self._preview_heading = QLabel(i18n.t("gui.section.preview"))
+        self._preview_heading.setObjectName("Section")
+        layout.addWidget(self._preview_heading)
 
         self._preview_summary = QLabel("")
         self._preview_summary.setObjectName("Muted")
@@ -250,9 +251,9 @@ class MainWindow(QMainWindow):
 
         left = QVBoxLayout()
         left.setSpacing(theme.px(4))
-        title = QLabel(i18n.t("gui.section.result"))
-        title.setObjectName("Section")
-        left.addWidget(title)
+        self._result_title = QLabel(i18n.t("gui.section.result"))
+        self._result_title.setObjectName("Section")
+        left.addWidget(self._result_title)
 
         self._counters = QVBoxLayout()
         self._counters.setSpacing(theme.px(2))
@@ -262,9 +263,9 @@ class MainWindow(QMainWindow):
 
         right = QVBoxLayout()
         right.setSpacing(theme.px(4))
-        recent_title = QLabel(i18n.t("gui.label.last_entries"))
-        recent_title.setObjectName("Faint")
-        right.addWidget(recent_title)
+        self._recent_title = QLabel(i18n.t("gui.label.last_entries"))
+        self._recent_title.setObjectName("Faint")
+        right.addWidget(self._recent_title)
         self._recent = QLabel("")
         self._recent.setObjectName("Muted")
         self._recent.setFont(theme.app_fonts(self._app())["mono"])
@@ -289,18 +290,18 @@ class MainWindow(QMainWindow):
         layout.setSpacing(theme.px(6))
 
         head = QHBoxLayout()
-        label = QLabel(i18n.t("gui.label.log").upper())
-        label.setObjectName("Faint")
-        head.addWidget(label)
+        self._log_title = QLabel(i18n.t("gui.label.log").upper())
+        self._log_title.setObjectName("Faint")
+        head.addWidget(self._log_title)
         head.addStretch(1)
-        back = QPushButton(i18n.t("gui.button.back"))
-        back.setObjectName("Quiet")
-        back.clicked.connect(self._show_result_view)
-        head.addWidget(back)
-        clear = QPushButton(i18n.t("gui.button.clear"))
-        clear.setObjectName("Quiet")
-        clear.clicked.connect(self._clear_log)
-        head.addWidget(clear)
+        self._log_back = QPushButton(i18n.t("gui.button.back"))
+        self._log_back.setObjectName("Quiet")
+        self._log_back.clicked.connect(self._show_result_view)
+        head.addWidget(self._log_back)
+        self._log_clear = QPushButton(i18n.t("gui.button.clear"))
+        self._log_clear.setObjectName("Quiet")
+        self._log_clear.clicked.connect(self._clear_log)
+        head.addWidget(self._log_clear)
         layout.addLayout(head)
 
         self.logbox = QPlainTextEdit()
@@ -528,7 +529,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
         layout.addSpacing(24)
 
-        layout.addWidget(self._section(i18n.t("gui.section.folders")))
+        folders_heading = self._section(i18n.t("gui.section.folders"))
+        layout.addWidget(folders_heading)
         layout.addSpacing(theme.px(10))
 
         # Same grid rhythm and picker spacing as the tools form, so both
@@ -591,8 +593,10 @@ class MainWindow(QMainWindow):
         layout.addLayout(stats_row)
         layout.addSpacing(24)
 
+        options_heading = None
         if page.show_pattern or page.show_mode:
-            layout.addWidget(self._section(i18n.t("gui.section.options")))
+            options_heading = self._section(i18n.t("gui.section.options"))
+            layout.addWidget(options_heading)
             layout.addSpacing(12)
         if page.show_pattern:
             pattern_label = QLabel(i18n.t("gui.label.pattern"))
@@ -625,7 +629,10 @@ class MainWindow(QMainWindow):
         widgets.update(source=source, target=target, source_label=source_label,
                        target_label=target_label, target_key=target_key,
                        source_change=change, target_change=target_change,
-                       stats=stats, refresh=refresh, title=title)
+                       stats=stats, refresh=refresh, title=title,
+                       folders_heading=folders_heading)
+        if options_heading is not None:
+            widgets["options_heading"] = options_heading
         for field in ("source", "target", "pattern"):
             if field in widgets:
                 widgets[field].textChanged.connect(self._inputs_changed)
@@ -1479,11 +1486,14 @@ class MainWindow(QMainWindow):
             return
         folder = widgets["source"].text().strip()
         if not folder or not Path(folder).expanduser().is_dir():
+            self._folder_counts.pop(page_key, None)
             widgets["stats"].setText(i18n.t("gui.stats.unknown"))
             return
         if not manual and not config.MUTAGEN_AVAILABLE:
+            self._folder_counts.pop(page_key, None)
             widgets["stats"].setText(i18n.t("gui.stats.press_refresh"))
             return
+        self._folder_counts.pop(page_key, None)
         self._scan_page = page_key
         widgets["stats"].setText(i18n.t("gui.stats.scanning"))
         self.progress.hide()
@@ -1499,6 +1509,7 @@ class MainWindow(QMainWindow):
         widgets = self._pages.get(self._scan_page)
         if widgets is None:
             return
+        self._folder_counts[self._scan_page] = dict(values)
         widgets["stats"].setText(i18n.t("gui.stats.summary",
                                         files=fmt_number(values.get("files", 0)),
                                         albums=fmt_number(values.get("albums", 0)),
@@ -1634,14 +1645,43 @@ class MainWindow(QMainWindow):
             return
         self._apply_theme(scheme)
 
+    def _retranslate_stats(self, page_key: str, widgets: dict[str, QWidget]) -> None:
+        """Refresh a page's folder statistics line after a language switch."""
+        folder = widgets["source"].text().strip()
+        stats = widgets["stats"]
+        if not folder or not Path(folder).expanduser().is_dir():
+            stats.setText(i18n.t("gui.stats.unknown"))
+        elif self._scan_page == page_key and self.scanner.running:
+            stats.setText(i18n.t("gui.stats.scanning"))
+        elif page_key in self._folder_counts:
+            values = self._folder_counts[page_key]
+            stats.setText(i18n.t("gui.stats.summary",
+                                 files=fmt_number(values.get("files", 0)),
+                                 albums=fmt_number(values.get("albums", 0)),
+                                 artists=fmt_number(values.get("artists", 0))))
+        elif not config.MUTAGEN_AVAILABLE:
+            stats.setText(i18n.t("gui.stats.press_refresh"))
+        else:
+            stats.setText(i18n.t("gui.stats.unknown"))
+
     def _retranslate(self) -> None:
         self.setWindowTitle(i18n.t("gui.window.title"))
         for index, key in enumerate(TAB_KEYS):
             self.tabs.setItemText(index, i18n.t("gui.tab." + key))
         self._tools_page.retranslate()
+        self._preview_heading.setText(i18n.t("gui.section.preview"))
+        self._result_title.setText(i18n.t("gui.section.result"))
+        self._recent_title.setText(i18n.t("gui.label.last_entries"))
+        self._log_title.setText(i18n.t("gui.label.log").upper())
+        self._log_back.setText(i18n.t("gui.button.back"))
+        self._log_clear.setText(i18n.t("gui.button.clear"))
         for page in CORE_PAGES:
             widgets = self._pages[page.key]
             widgets["title"].setText(i18n.t("gui.tab." + page.key))
+            widgets["folders_heading"].setText(i18n.t("gui.section.folders"))
+            if "options_heading" in widgets:
+                widgets["options_heading"].setText(i18n.t("gui.section.options"))
+            self._retranslate_stats(page.key, widgets)
             widgets["source_label"].setText(i18n.t("gui.label.source_folder"))
             widgets["source"].setPlaceholderText(i18n.t("gui.label.source_folder"))
             widgets["source"].setAccessibleName(i18n.t("gui.label.source_folder"))

@@ -45,6 +45,7 @@ class OptionField:
     container: QWidget
     label: QLabel | None = None
     concise: bool = False
+    picker: QPushButton | None = None
 
     def read(self) -> object:
         """The current value in the type the feature expects."""
@@ -84,6 +85,11 @@ class OptionField:
             for index, value in enumerate(self.option.choices):
                 self.input.setItemText(
                     index, feature_form.choice_label(self.option, value))
+        if self.picker is not None:
+            key = ("gui.button.choose_folder"
+                   if self.option.path_role in _FOLDER_ROLES
+                   else "gui.button.choose_file")
+            self.picker.setText(i18n.t(key))
 
 
 def make_field(feature: Feature, option: Option,
@@ -163,7 +169,7 @@ def _path_field(option: Option, on_change: Callable[[], None],
             decorate(button, "file")
     button.setFixedHeight(theme.control_height())
     row.addWidget(button)
-    return OptionField(option, entry, holder)
+    return OptionField(option, entry, holder, picker=button)
 
 
 def _pick_folder(entry: QLineEdit) -> None:
@@ -193,6 +199,9 @@ class ToolsPage(QWidget):
         self.setObjectName("Card")
         self._fields: dict[str, dict[str, OptionField]] = {}
         self._holders: dict[str, QWidget] = {}
+        self._section_headings: list[tuple[QLabel, str]] = []
+        self._more_headings: list[QLabel] = []
+        self._settings_buttons: list[QPushButton] = []
         self._icon_requests: list[tuple[QWidget, str]] = []
         self._feature_key = FEATURES[0].key if FEATURES else ""
 
@@ -261,20 +270,25 @@ class ToolsPage(QWidget):
         self._fields[feature.key] = {}
 
         for section, options in feature_form.form_sections(feature):
-            layout.addWidget(self._section_heading(feature_form.section_title(section)))
+            heading = self._section_heading(feature_form.section_title(section))
+            self._section_headings.append((heading, section))
+            layout.addWidget(heading)
             layout.addSpacing(theme.px(10))
             layout.addLayout(self._build_grid(feature, options))
             layout.addSpacing(theme.px(20))
 
         if feature_form.fine_tuning_sections(feature):
-            layout.addWidget(self._section_heading(
-                i18n.t("gui.tools.section.more_options")))
+            heading = self._section_heading(
+                i18n.t("gui.tools.section.more_options"))
+            self._more_headings.append(heading)
+            layout.addWidget(heading)
             layout.addSpacing(theme.px(10))
             row = QHBoxLayout()
             row.setSpacing(theme.px(8))
             settings = QPushButton(i18n.t("gui.button.open_settings"))
             settings.setFixedHeight(theme.control_height())
             settings.clicked.connect(self._open_settings)
+            self._settings_buttons.append(settings)
             row.addWidget(settings)
             row.addStretch(1)
             layout.addLayout(row)
@@ -439,6 +453,12 @@ class ToolsPage(QWidget):
         self._title.setText(i18n.t("gui.tab.tools"))
         for index, feature in enumerate(FEATURES):
             self._picker.setItemText(index, feature_form.feature_label(feature))
+        for label, section in self._section_headings:
+            label.setText(feature_form.section_title(section))
+        for label in self._more_headings:
+            label.setText(i18n.t("gui.tools.section.more_options"))
+        for button in self._settings_buttons:
+            button.setText(i18n.t("gui.button.open_settings"))
         for feature in FEATURES:
             for field in self._fields[feature.key].values():
                 field.retranslate(feature)

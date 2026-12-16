@@ -251,19 +251,44 @@ def test_runner_reports_log_and_finish(qt_app, window, tmp_path) -> None:
 
 
 def test_language_switch_retranslates_window(qt_app, window) -> None:
-    """Switching the language updates tabs, labels, hints and buttons."""
-    from sortiton import i18n
+    """Switching the language updates every static label of the window."""
+    from sortiton import feature_form, i18n
+    from sortiton.gui_qt import tools as tools_module
 
     saved = i18n.get_language()
     try:
-        i18n.set_language("de")
-        window._retranslate()
-        assert window.tabs.itemText(0) == i18n.t("gui.tab.tags")
-        assert window._pages["sort"]["source_label"].text() == i18n.t("gui.label.source_folder")
-        assert window._pages["sort"]["mode"].itemText(1) == i18n.t("gui.mode.move")
-        assert window._pages["tags"]["execute"].text() == i18n.t("gui.button.write_tags")
-        assert window.tabs.itemText(len(window.tabs._buttons) - 1) == i18n.t("gui.tab.tools")
-        assert window._tools_page._title.text() == i18n.t("gui.tab.tools")
+        for language in ("de", "en"):
+            i18n.set_language(language)
+            window._retranslate()
+            assert window.tabs.itemText(0) == i18n.t("gui.tab.tags")
+            assert window._pages["sort"]["source_label"].text() == i18n.t("gui.label.source_folder")
+            assert window._pages["sort"]["mode"].itemText(1) == i18n.t("gui.mode.move")
+            assert window._pages["tags"]["execute"].text() == i18n.t("gui.button.write_tags")
+            assert window.tabs.itemText(len(window.tabs._buttons) - 1) == i18n.t("gui.tab.tools")
+            assert window._tools_page._title.text() == i18n.t("gui.tab.tools")
+            assert window._preview_heading.text() == i18n.t("gui.section.preview")
+            assert window._result_title.text() == i18n.t("gui.section.result")
+            assert window._recent_title.text() == i18n.t("gui.label.last_entries")
+            assert window._log_title.text() == i18n.t("gui.label.log").upper()
+            assert window._log_back.text() == i18n.t("gui.button.back")
+            assert window._log_clear.text() == i18n.t("gui.button.clear")
+            assert window._pages["sort"]["folders_heading"].text() == i18n.t("gui.section.folders")
+            assert window._pages["sort"]["options_heading"].text() == i18n.t("gui.section.options")
+            assert window._pages["tags"]["stats"].text() == i18n.t("gui.stats.unknown")
+            for label, section in window._tools_page._section_headings:
+                assert label.text() == feature_form.section_title(section)
+            for label in window._tools_page._more_headings:
+                assert label.text() == i18n.t("gui.tools.section.more_options")
+            for button in window._tools_page._settings_buttons:
+                assert button.text() == i18n.t("gui.button.open_settings")
+            for fields in window._tools_page._fields.values():
+                for field in fields.values():
+                    if field.picker is None:
+                        continue
+                    key = ("gui.button.choose_folder"
+                           if field.option.path_role in tools_module._FOLDER_ROLES
+                           else "gui.button.choose_file")
+                    assert field.picker.text() == i18n.t(key)
     finally:
         i18n.set_language(saved)
         window._retranslate()
