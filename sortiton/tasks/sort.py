@@ -19,12 +19,13 @@ from .common import (CmdArgs, _check_task_paths, _finish, _no_clobber_copy,
 
 def _place_files(plan: list[tuple[Path, Path]], target: Path, move: bool,
                  apply: bool, cancel) -> tuple[int, int]:
-    """Copy/move planned files into the library; returns (placed, errors)."""
-    if not plan:
-        return 0, 0
-    if not apply:
-        for source, destination in plan:
-            message(f"  {source.name}  ->  {_target_name(target, destination)}")
+    """Copy/move planned files into the library; returns (placed, errors).
+
+    The single implementation of the placement step: ``cmd_sort`` and the
+    ``all`` pipeline both go through it, so a fix here reaches every caller.
+    Without ``apply`` nothing is touched and ``(0, 0)`` is returned.
+    """
+    if not plan or not apply:
         return 0, 0
 
     placed = 0
@@ -145,50 +146,12 @@ def cmd_sort(args: CmdArgs) -> int:
         return 130
 
     processed = len(plan)
-    placed = 0
-
-    if args.apply and plan:
-        lock = threading.Lock()
-
-        def place(path: Path, target_path: Path) -> None:
-            nonlocal errors, placed
-            try:
-                cancel.check()
-                target_path.parent.mkdir(parents=True, exist_ok=True)
-                cancel.check()
-                if args.move:
-                    _no_clobber_move(path, target_path)
-                else:
-                    _no_clobber_copy(path, target_path)
-                journal.record_move("sort" if args.move else "copy", path, target_path,
-                                    mode="move" if args.move else "copy")
-                with lock:
-                    placed += 1
-                    message(f"  {path.name}  ->  {target_path.relative_to(target)}")
-            except Cancelled:
-                raise
-            except Exception as error:
-                journal.record_failure("sort", error, source=str(path),
-                                       target=str(target_path))
-                with lock:
-                    errors += 1
-                    message(i18n.t("task.error.file", name=path.name, error=error))
-
-        pool = ThreadPoolExecutor(max_workers=COPY_WORKERS)
-        futures = [submit_with_context(pool, place, p, t) for p, t in plan]
-        try:
-            for done, future in enumerate(as_completed(futures), start=1):
-                cancel.check()
-                future.result()
-                progress(done, processed, i18n.t("task.progress.sorting"))
-        except Cancelled:
-            for future in futures:
-                future.cancel()
-            message(i18n.t("task.cancelled"))
-            return 130
-        finally:
-            pool.shutdown(wait=True)
-
+    try:
+        placed, place_errors = _place_files(plan, target, args.move, args.apply, cancel)
+    except Cancelled:
+        message(i18n.t("task.cancelled"))
+        return 130
+    errors += place_errors
     if args.apply:
         processed = placed
 

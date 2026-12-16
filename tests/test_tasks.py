@@ -742,14 +742,14 @@ def test_scan_counts_files_and_can_be_cancelled() -> None:
 
 def test_backup_deduplicates_paths_that_resolve_to_the_same_file() -> None:
     """Back up a CSV file only once even when multiple rows refer to it."""
-    from sortiton import tasks
+    from sortiton.backup import backup_files
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = root / "song.mp3"
         source.write_bytes(b"audio")
         alias = root / "unused" / ".." / "song.mp3"
-        folder = tasks._backup_files(root, [source, alias, source])
+        folder = backup_files(root, [source, alias, source])
         copies = list(folder.rglob("song.mp3")) if folder is not None else []
 
     check("backup succeeds with duplicate inputs", folder is not None, str(folder))
@@ -758,17 +758,17 @@ def test_backup_deduplicates_paths_that_resolve_to_the_same_file() -> None:
 
 def test_incomplete_backup_stops_before_writing() -> None:
     """A backup that could not copy every file does not provide protection."""
-    from sortiton import tasks
+    from sortiton.backup import backup_files
 
     with tempfile.TemporaryDirectory() as tmp:
         missing = Path(tmp) / "gone.mp3"
-        folder = tasks._backup_files(Path(tmp), [missing])
+        folder = backup_files(Path(tmp), [missing])
     check("an incomplete backup returns no folder", folder is None, str(folder))
 
 
 def test_backup_retention_does_not_let_incomplete_evict_complete() -> None:
     """An incomplete backup must not displace the last usable one."""
-    from sortiton import tasks
+    from sortiton.backup import backup_files, prune_backups
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "music"
@@ -780,7 +780,7 @@ def test_backup_retention_does_not_let_incomplete_evict_complete() -> None:
 
         paths = replace(config.current_paths(), backup_dir=backups)
         with config.use_paths(paths):
-            complete = tasks._backup_files(root, [source])
+            complete = backup_files(root, [source])
             check("a complete backup was created", complete is not None)
             assert complete is not None
             check("the complete marker exists", (complete / ".complete").is_file())
@@ -790,7 +790,7 @@ def test_backup_retention_does_not_let_incomplete_evict_complete() -> None:
             incomplete.mkdir()
             (incomplete / ".incomplete").write_text("incomplete\n", encoding="utf-8")
 
-            tasks._prune_backups(keep=1)
+            prune_backups(keep=1)
             check("the complete backup survived", complete.is_dir())
             check("the incomplete folder left the backup namespace",
                   not incomplete.exists())
@@ -798,7 +798,7 @@ def test_backup_retention_does_not_let_incomplete_evict_complete() -> None:
                   (backups / "failed" / incomplete.name).is_dir())
 
             # A backup that fails during copying does not count either.
-            failed = tasks._backup_files(root, [root / "missing.mp3"])
+            failed = backup_files(root, [root / "missing.mp3"])
             check("a failed backup is not returned", failed is None)
-            tasks._prune_backups(keep=1)
+            prune_backups(keep=1)
             check("the good backup still survived", complete.is_dir())

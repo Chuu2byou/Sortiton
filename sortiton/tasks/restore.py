@@ -11,8 +11,8 @@ from ..files import same_content
 from ..output import (banner, message, progress, report_plan, report_stats,
                       require_run_context)
 from ..tags import TAG_FIELDS, read_info, write_tags
-from .common import (CmdArgs, _SUMMARY_LINE, _backup_files, _finish,
-                     _no_clobber_move)
+from ..backup import backup_files
+from .common import CmdArgs, _SUMMARY_LINE, _finish, _no_clobber_move
 
 
 def _shown_name(entry: dict) -> str:
@@ -267,7 +267,7 @@ def cmd_restore(args: CmdArgs) -> int:
     if args.apply and steps:
         if getattr(args, "backup", False):
             changed_files = _step_files(steps)
-            backup_folder = _backup_files(_common_root(changed_files), changed_files)
+            backup_folder = backup_files(_common_root(changed_files), changed_files)
             if backup_folder is None:
                 message(i18n.t("task.backup.aborted"))
                 return 2

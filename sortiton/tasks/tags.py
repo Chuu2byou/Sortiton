@@ -20,8 +20,8 @@ from ..rules import clean_artist, clean_genre, clean_text_field
 from ..rules import snapshot as rules_snapshot
 from ..settings import resolve_track_format
 from ..tags import TAG_FIELDS, probe_many, write_tags
-from .common import (CmdArgs, _backup_files, _check_task_paths, _copy_tree,
-                     _finish)
+from ..backup import backup_files
+from .common import CmdArgs, _check_task_paths, _copy_tree, _finish
 
 #: ``1``, ``01`` or ``3/12`` - only these forms are normalised.
 _NUMBER_RE = re.compile(r"^(\d+)(?:/\d+)?$")
@@ -217,14 +217,13 @@ def cmd_tags(args: CmdArgs) -> int:
         message(i18n.t("task.error.unreadable", name=path.name))
     backup_folder: Path | None = None
     done_count = 0
-    failed: set[Path] = set()
 
     if args.apply and plan:
         if getattr(args, "backup", False):
             # With a target the plan holds the copies, so the backup keeps its
             # structure relative to the target - not to the untouched source.
             backup_root = target if target is not None else root
-            backup_folder = _backup_files(backup_root, [path for path, _, _ in plan])
+            backup_folder = backup_files(backup_root, [path for path, _, _ in plan])
             if backup_folder is None:
                 message(i18n.t("task.backup.aborted"))
                 return 2
@@ -249,7 +248,6 @@ def cmd_tags(args: CmdArgs) -> int:
             except Exception as error:
                 journal.record_failure("tags", error, path=str(path), before=old)
                 with lock:
-                    failed.add(path)
                     errors += 1
                     message(i18n.t("task.error.file", name=path.name, error=error))
 

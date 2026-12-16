@@ -9,9 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .. import i18n, journal
-from ..backup import backup_files, prune_backups
 from ..cancel import Cancelled
-from ..config import BACKUP_KEEP, COPY_WORKERS
+from ..config import COPY_WORKERS
 from ..core_features import core_feature
 from ..fileops import copy_new, move_no_clobber
 from ..files import free_target
@@ -50,16 +49,6 @@ def _no_clobber_copy(source: Path, target: Path) -> None:
 def _no_clobber_move(source: Path, target: Path) -> None:
     """Move ``source`` to ``target`` only when the name is still free."""
     move_no_clobber(source, target)
-
-
-def _backup_files(root: Path, paths: list[Path]) -> Path | None:
-    """Backwards-compatible name for the shared backup helper."""
-    return backup_files(root, paths)
-
-
-def _prune_backups(keep: int = BACKUP_KEEP) -> None:
-    """Backwards-compatible name for the shared retention helper."""
-    prune_backups(keep)
 
 
 def _target_name(target: Path, path: Path) -> str:

@@ -114,7 +114,7 @@ def cmd_fixes(args: CmdArgs) -> int:
 
     if args.apply and actions:
         if getattr(args, "backup", False):
-            backup_folder = _backup_files(root or csv_path.parent,
+            backup_folder = backup_files(root or csv_path.parent,
                                           [action.path for action in actions])
             if backup_folder is None:
                 _report(rows, 0, len(skipped), errors, args, None)
@@ -243,11 +243,6 @@ def _report(rows: list[parse.FixRow], changed: int, skipped: int, errors: int,
     output.report_stats("fixes", files=len(rows), changed=changed, skipped=skipped,
                         errors=errors, applied=bool(args.apply),
                         backup=str(backup_folder) if backup_folder else "")
-
-
-def _backup_files(root: Path, paths: list[Path]) -> Path | None:
-    """Backwards-compatible name for the shared backup helper."""
-    return backup_files(root, paths)
 
 
 FEATURE = Feature(

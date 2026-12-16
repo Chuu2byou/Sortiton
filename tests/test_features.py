@@ -473,14 +473,14 @@ def test_fixes_counts_only_successful_writes() -> None:
 
 def test_fixes_backup_does_not_mix_two_runs_in_one_second() -> None:
     """Two ``fixes --backup`` runs in the same second get separate folders."""
-    from sortiton.features import fixes
+    from sortiton.backup import backup_files
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = root / "track.flac"
         source.write_bytes(b"tag data")
-        first = fixes._backup_files(root, [source])
-        second = fixes._backup_files(root, [source])
+        first = backup_files(root, [source])
+        second = backup_files(root, [source])
         check("the first backup exists", first is not None and first.is_dir(), str(first))
         check("the second backup exists", second is not None and second.is_dir(), str(second))
         check("the two runs do not share a folder", first != second,
@@ -504,7 +504,7 @@ def test_fixes_backup_failure_aborts_before_writing() -> None:
                 mock.patch.object(fixes.parse, "read_csv", return_value=[object()]), \
                 mock.patch.object(fixes, "_prepare",
                                   return_value=([action], [], [])), \
-                mock.patch.object(fixes, "_backup_files", return_value=None), \
+                mock.patch.object(fixes, "backup_files", return_value=None), \
                 mock.patch.object(fixes, "_report"), \
                 mock.patch.object(fixes, "_write") as writer:
             rc = fixes.cmd_fixes(args)

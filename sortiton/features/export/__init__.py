@@ -154,7 +154,7 @@ def cmd_export(args: CmdArgs) -> int:
         output.message(i18n.t("task.error.folder", path=args.folder))
         return 2
 
-    outdir = args.output or config.current_paths().export_dir
+    fallback = args.output or config.current_paths().export_dir
     try:
         if args.output:
             outdir = Path(args.output).expanduser()
@@ -171,7 +171,7 @@ def cmd_export(args: CmdArgs) -> int:
         created_here = not outdir.exists()
         outdir.mkdir(parents=True, exist_ok=True)
     except (OSError, RuntimeError, ValueError) as error:
-        output.message(i18n.t("export.error.outdir", path=outdir, error=error))
+        output.message(i18n.t("export.error.outdir", path=fallback, error=error))
         return 2
 
     try:
