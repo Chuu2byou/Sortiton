@@ -409,6 +409,41 @@ def test_tags_target_never_overwrites_an_existing_copy() -> None:
               (Path(dst) / "track (2).mp3").read_bytes() == b"audio-data")
 
 
+def test_tags_with_target_and_backup_keeps_every_copy() -> None:
+    """Backing up a target run must not collide on equal file names.
+
+    The plan holds the *copies*; backing them up relative to the untouched
+    source flattened ``a/track.mp3`` and ``b/track.mp3`` to the same name, the
+    second copy failed and the whole run aborted with rc 2.
+    """
+    from sortiton import config, tasks
+    from sortiton.tasks import tags as tag_tasks
+
+    tags = {"artist": "Artist ", "album_artist": "", "album": "Album",
+            "title": "Track", "genre": ""}
+    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst, \
+            tempfile.TemporaryDirectory() as backups:
+        for folder in ("a", "b"):
+            (Path(src) / folder).mkdir()
+            (Path(src) / folder / "track.mp3").write_bytes(folder.encode())
+        args = SimpleNamespace(folder=src, target=dst, apply=True, backup=True)
+        paths = replace(config.current_paths(), backup_dir=Path(backups))
+
+        with config.use_paths(paths), \
+                mock.patch.object(tag_tasks, "probe_many",
+                                  return_value=[dict(tags), dict(tags)]), \
+                mock.patch.object(tag_tasks, "write_tags", lambda _path, _diff: True):
+            rc = tasks.cmd_tags(args)
+
+        check("the run succeeds", rc == 0, str(rc))
+        folders = [path for path in Path(backups).glob("backup_*") if path.is_dir()]
+        check("a backup folder was created", len(folders) == 1, str(folders))
+        copies = sorted(path.relative_to(folders[0]).as_posix()
+                        for path in folders[0].rglob("*.mp3"))
+        check("both copies are in the backup",
+              copies == ["a/track.mp3", "b/track.mp3"], str(copies))
+
+
 def test_copy_preview_plans_free_target_paths() -> None:
     """Preview copy mappings use the same collisions as execution."""
     from sortiton.tasks.common import _copy_tree

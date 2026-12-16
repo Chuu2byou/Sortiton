@@ -90,6 +90,26 @@ def prune_backups(keep: int = config.BACKUP_KEEP) -> None:
             _remove(old)
 
 
+def _relative_target(root: Path, path: Path, used: set[str]) -> Path:
+    """Backup path for ``path``: relative to ``root``, never colliding.
+
+    Files outside ``root`` fall back to their bare name.  Two files with the
+    same name (``a/track.mp3`` and ``b/track.mp3`` below a different root)
+    would then overwrite each other, so a taken name gets a numbered suffix.
+    """
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        relative = Path(path.name)
+    candidate = relative
+    number = 2
+    while str(candidate).casefold() in used:
+        candidate = relative.with_name(f"{relative.stem} ({number}){relative.suffix}")
+        number += 1
+    used.add(str(candidate).casefold())
+    return candidate
+
+
 def backup_files(root: Path, paths: list[Path]) -> Path | None:
     """Copy the files that are about to change into a fresh backup folder."""
     unique_paths = []
@@ -129,13 +149,10 @@ def backup_files(root: Path, paths: list[Path]) -> Path | None:
 
     copied = 0
     failed = False
+    used: set[str] = set()
     for index, path in enumerate(paths, start=1):
         try:
-            relative = path.relative_to(root)
-        except ValueError:
-            relative = Path(path.name)
-        try:
-            target = folder / relative
+            target = folder / _relative_target(root, path, used)
             target.parent.mkdir(parents=True, exist_ok=True)
             copy_new(path, target)
             copied += 1
