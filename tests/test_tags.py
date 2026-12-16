@@ -121,6 +121,51 @@ def test_probe_tags_includes_track_disc_and_year() -> None:
               f"{label}: {values}")
 
 
+def test_probe_many_keeps_unreadable_order_and_context() -> None:
+    """The batch reader fills ``unreadable`` deterministically and keeps context."""
+    import contextvars
+
+    from sortiton import output, tags
+
+    paths = [Path("a.mp3"), Path("b.mp3"), Path("c.mp3"), Path("d.mp3")]
+
+    def fake_read(path: Path):
+        if path.name == "a.mp3":
+            return tags.TrackInfo(error=tags.UNREADABLE)
+        if path.name == "b.mp3":
+            raise OSError("kaputt")
+        if path.name == "c.mp3":
+            return tags.TrackInfo(error=tags.UNREADABLE)
+        return tags.TrackInfo(title=["Song"])
+
+    unreadable: list[Path] = []
+    with mock.patch.object(tags, "read_info", side_effect=fake_read):
+        values = tags.probe_many(paths, unreadable=unreadable)
+    check("unreadable keeps the input order",
+          unreadable == [paths[0], paths[1], paths[2]], str(unreadable))
+    check("the readable file still returns its tags",
+          values[3]["title"] == "Song" and values[0]["title"] == "",
+          str(values))
+
+    marker = contextvars.ContextVar("marker", default="missing")
+    seen: list[str] = []
+
+    def read_context(_path: Path):
+        seen.append(marker.get())
+        return tags.TrackInfo()
+
+    context = output.RunContext(log_to_file=False)
+
+    def action() -> int:
+        marker.set("inherited")
+        tags.probe_many([Path("song.mp3")])
+        return 0
+
+    with mock.patch.object(tags, "read_info", side_effect=read_context):
+        context.execute(action)
+    check("pool workers inherit the run context", seen == ["inherited"], str(seen))
+
+
 @pytest.mark.skipif(importlib.util.find_spec("mutagen") is None, reason="mutagen not installed")
 def test_title_is_not_split_at_semicolons() -> None:
     """Split only multi-value fields on ``;``, never a title."""

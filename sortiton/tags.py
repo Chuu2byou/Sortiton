@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .cancel import NO_CANCEL, Cancelled
 from .config import MUTAGEN_AVAILABLE, READ_WORKERS
+from .output import submit_with_context
 
 TAG_FIELDS = ("artist", "album_artist", "album", "title", "genre",
               "track", "disc", "year")
@@ -314,34 +315,39 @@ def _ffprobe_info(path: Path) -> TrackInfo:
 
 def probe_many(files: list[Path], report=None, cancel=None,
                unreadable: list[Path] | None = None) -> list[dict]:
-    """Read tags of many files in parallel."""
+    """Read tags of many files in parallel.
+
+    ``unreadable`` is filled in input order once the workers finish, so the
+    result does not depend on thread completion order.
+    """
     cancel = cancel or NO_CANCEL
     if not files:
         cancel.check()
         return []
 
     results: list[dict] = [dict(EMPTY_TAGS) for _ in files]
+    unreadable_flags = [False] * len(files)
     workers = min(READ_WORKERS, len(files))
 
-    def read(path: Path) -> dict:
+    def read(path: Path) -> tuple[dict, bool]:
         info = read_info(path)
-        if info.error and unreadable is not None:
-            unreadable.append(path)
-        return tag_values(info)
+        return tag_values(info), bool(info.error)
 
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures = {pool.submit(read, path): i for i, path in enumerate(files)}
+    futures = {submit_with_context(pool, read, path): i
+               for i, path in enumerate(files)}
     cancelled = False
     try:
         for done, future in enumerate(as_completed(futures), start=1):
             cancel.check()
             i = futures[future]
             try:
-                results[i] = future.result()
+                results[i], failed = future.result()
             except Exception:
                 results[i] = dict(EMPTY_TAGS)
-                if unreadable is not None:
-                    unreadable.append(files[i])
+                failed = True
+            if failed:
+                unreadable_flags[i] = True
             if report is not None:
                 report(done, files[i].name)
     except Cancelled:
@@ -351,6 +357,9 @@ def probe_many(files: list[Path], report=None, cancel=None,
         raise
     finally:
         pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
+    if unreadable is not None:
+        unreadable.extend(path for path, failed in zip(files, unreadable_flags)
+                          if failed)
     return results
 
 
