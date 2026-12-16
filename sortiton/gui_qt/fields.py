@@ -53,14 +53,14 @@ class PathEdit(QLineEdit):
         if self._matching_url(event.mimeData()) is None:
             event.ignore()
         else:
-            event.accept()
+            self._accept_copy(event)
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
         """Keep the drop cursor only while the dragged address stays acceptable."""
         if self._matching_url(event.mimeData()) is None:
             event.ignore()
         else:
-            event.accept()
+            self._accept_copy(event)
 
     def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
         """Nothing to reset - the field keeps its text while a drag passes by."""
@@ -72,9 +72,27 @@ class PathEdit(QLineEdit):
         if url is None:
             event.ignore()
             return
-        event.accept()
+        if not self._accept_copy(event):
+            return
         self.setText(url.toLocalFile())
         self.pathDropped.emit(url.toLocalFile())
+
+    @staticmethod
+    def _accept_copy(event: QDropEvent) -> bool:
+        """Accept the drag as a copy; never let it move or delete the source.
+
+        A file manager proposes ``Move`` when the address is dragged inside the
+        same file system.  Accepting that action would make the manager delete
+        the original after the drop - for a path field the drag is only a way
+        to fill in text, so only ``Copy`` is acceptable.  A source that does not
+        offer ``Copy`` is refused instead of silently moving the file.
+        """
+        if not event.possibleActions() & Qt.DropAction.CopyAction:
+            event.ignore()
+            return False
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        return True
 
     def _matching_url(self, mime: QMimeData) -> QUrl | None:
         """The single local address that matches the field's kind, or ``None``."""

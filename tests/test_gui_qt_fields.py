@@ -38,8 +38,10 @@ class _Drag:
     """
 
     def __init__(self, urls: list[QUrl] | None = None,
-                 text: str | None = None) -> None:
+                 text: str | None = None,
+                 actions: Qt.DropAction = Qt.DropAction.CopyAction) -> None:
         self.mime = QMimeData()
+        self.actions = actions
         if urls is not None:
             self.mime.setUrls(urls)
         if text is not None:
@@ -47,7 +49,7 @@ class _Drag:
 
     def enter(self, field: PathEdit) -> QDragEnterEvent:
         """The drag entering the field."""
-        event = QDragEnterEvent(_POSITION, Qt.DropAction.CopyAction, self.mime,
+        event = QDragEnterEvent(_POSITION, self.actions, self.mime,
                                 Qt.MouseButton.LeftButton,
                                 Qt.KeyboardModifier.NoModifier)
         QApplication.sendEvent(field, event)
@@ -55,7 +57,7 @@ class _Drag:
 
     def drop(self, field: PathEdit) -> QDropEvent:
         """The drag released over the field."""
-        event = QDropEvent(_POSITION, Qt.DropAction.CopyAction, self.mime,
+        event = QDropEvent(_POSITION, self.actions, self.mime,
                            Qt.MouseButton.LeftButton,
                            Qt.KeyboardModifier.NoModifier)
         QApplication.sendEvent(field, event)
@@ -140,6 +142,33 @@ def test_file_field_takes_files_not_folders(qt_app, tmp_path) -> None:
     assert not accepted
     assert field.text() == str(track)
     assert dropped == [str(track)]
+
+
+def test_move_or_copy_drag_is_forced_to_copy(qt_app, tmp_path) -> None:
+    """A file manager that proposes Move must not move the dropped folder."""
+    field = PathEdit("folder")
+    drag = _Drag(urls=[QUrl.fromLocalFile(str(tmp_path))],
+                 actions=Qt.DropAction.MoveAction | Qt.DropAction.CopyAction)
+
+    entered = drag.enter(field)
+    assert entered.isAccepted()
+    assert entered.dropAction() == Qt.DropAction.CopyAction
+
+    dropped = drag.drop(field)
+    assert dropped.isAccepted()
+    assert dropped.dropAction() == Qt.DropAction.CopyAction
+    assert field.text() == str(tmp_path)
+
+
+def test_move_only_drag_is_refused(qt_app, tmp_path) -> None:
+    """Without a Copy action the field refuses instead of moving the source."""
+    field = PathEdit("folder")
+    drag = _Drag(urls=[QUrl.fromLocalFile(str(tmp_path))],
+                 actions=Qt.DropAction.MoveAction)
+
+    assert not drag.enter(field).isAccepted()
+    assert not drag.drop(field).isAccepted()
+    assert field.text() == ""
 
 
 def test_unknown_kind_is_refused(qt_app) -> None:

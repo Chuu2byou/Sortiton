@@ -21,10 +21,14 @@ from .. import feature_form, i18n, settings
 from ..features import FEATURES
 from ..features.base import Feature, Option
 from . import theme
+from .fields import PathEdit
 from .widgets import Combo, Pill, SegmentedControl
 
 _INT_MAX = 1_000_000
 _FLOAT_STEP = 0.05
+#: Every path role that names a directory; the rest are file inputs.
+_FOLDER_ROLES = frozenset({"source_folder", "target_folder",
+                           "optional_target_folder", "output_folder"})
 
 
 @dataclass
@@ -142,11 +146,12 @@ def _path_field(option: Option, on_change: Callable[[], None],
     row = QHBoxLayout(holder)
     row.setContentsMargins(0, 0, 0, 0)
     row.setSpacing(theme.px(8))
-    entry = QLineEdit()
+    is_folder = option.path_role in _FOLDER_ROLES
+    entry = PathEdit("folder" if is_folder else "file")
     entry.setFixedHeight(theme.control_height())
     entry.textChanged.connect(lambda _text: on_change())
     row.addWidget(entry, 1)
-    if option.path_role in ("source_folder", "output_folder"):
+    if is_folder:
         button = QPushButton(i18n.t("gui.button.choose_folder"))
         button.clicked.connect(lambda: _pick_folder(entry))
         if decorate is not None:
