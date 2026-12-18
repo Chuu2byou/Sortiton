@@ -30,7 +30,7 @@ def test_version() -> None:
               "" if found == ms.__version__ else f"{found} != {ms.__version__}")
 
     # Every console script of the wheel points at something that exists.
-    for module_name in ("sortiton.cli", "sortiton.gui.launch"):
+    for module_name in ("sortiton.cli", "sortiton.gui_qt.launch"):
         spec = importlib.util.find_spec(module_name)
         check(f"entry point module {module_name}",
               spec is not None and hasattr(importlib.import_module(module_name), "main"))

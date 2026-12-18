@@ -57,34 +57,12 @@ def _active_run_context():
 
 
 @pytest.fixture(autouse=True)
-def _no_blocking_dialogs(monkeypatch):
-    """A modal dialog without a user response hangs until the test times out.
+def _reset_rule_state():
+    """Keep the global rules snapshot independent between tests."""
+    from sortiton import rules  # noqa: WPS433
 
-    CI runners do not have ``kdialog`` or ``zenity``, so
-    ``sortiton.gui.dialogs._ask_yes_no`` falls back to ``tkinter.messagebox``
-    and waits for a response that never arrives. This was confirmed by the GUI
-    job's faulthandler dump (``_llm_rules_apply`` -> ``_rules_editor`` ->
-    ``askyesno``). Tests that need a prompt patch the function in their module;
-    all other attempts fail immediately here with a readable message.
-    """
-    try:
-        from tkinter import filedialog, messagebox  # noqa: WPS433
-    except ImportError:  # Tkinter is unavailable in a headless build.
-        return
-
-    def refuse(name: str):
-        def _blocked(*_args, **_kwargs):
-            raise RuntimeError(
-                f"modal tkinter dialog {name}() would block the test run - "
-                "patch the caller's dialog function instead")
-        return _blocked
-
-    patched = (
-        (messagebox, ("askyesno", "askokcancel", "askretrycancel", "askquestion",
-                      "showinfo", "showwarning", "showerror")),
-        (filedialog, ("askopenfilename", "askopenfilenames", "asksaveasfilename",
-                      "askdirectory")),
-    )
-    for module, names in patched:
-        for name in names:
-            monkeypatch.setattr(module, name, refuse(name), raising=False)
+    parsed, _warnings = rules.parse_custom_rules(rules.default_rules_text())
+    rules._set_custom_rules(parsed)
+    yield
+    parsed, _warnings = rules.parse_custom_rules(rules.default_rules_text())
+    rules._set_custom_rules(parsed)

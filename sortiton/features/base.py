@@ -35,6 +35,8 @@ class Option:
     maximum: float | None = None
     optional_positional: bool = False
     path_role: PathRole | None = None
+    section: str | None = None
+    action: bool = False
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,11 @@ class Feature:
     writes: bool = False
     uses_rules: bool = False
     output_outside_source: bool = False
+
+    @property
+    def target_required(self) -> bool:
+        """Whether the declared path roles make a target folder mandatory."""
+        return any(option.path_role == "target_folder" for option in self.options)
 
 
 def validate_feature_paths(feature: Feature, args: CmdArgs, *,
@@ -110,7 +117,7 @@ def _add_option(parser: argparse.ArgumentParser, option: Option) -> None:
 
 
 def add_options(parser: argparse.ArgumentParser, options: tuple[Option, ...]) -> None:
-    """    Register the described options in the specified order."""
+    """Register the described options in the specified order."""
     for option in options:
         _add_option(parser, option)
 

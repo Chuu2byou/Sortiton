@@ -49,8 +49,9 @@ def _content_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[t
 
     by_digest: dict[str, list[Path]] = defaultdict(list)
     pool = ThreadPoolExecutor(max_workers=READ_WORKERS)
-    futures = {pool.submit(content_digest, path): path
+    futures = {output.submit_with_context(pool, content_digest, path): path
                for group in candidates for path in group}
+    cancelled = False
     try:
         for future in as_completed(futures):
             cancel.check()
@@ -60,11 +61,12 @@ def _content_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[t
             except OSError as error:
                 errors.append((path, error))
     except Cancelled:
+        cancelled = True
         for future in futures:
             future.cancel()
         raise
     finally:
-        pool.shutdown(wait=True)
+        pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
 
     groups = [sorted(group, key=lambda path: str(path).casefold())
               for group in by_digest.values() if len(group) > 1]
@@ -95,7 +97,9 @@ def _tag_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[tuple
     by_key: dict[tuple[str, str, str, int], list[tuple[Path, object]]] = defaultdict(list)
     errors: list[tuple[Path, Exception]] = []
     pool = ThreadPoolExecutor(max_workers=READ_WORKERS)
-    futures = {pool.submit(_tag_key, path): path for path in files}
+    futures = {output.submit_with_context(pool, _tag_key, path): path
+               for path in files}
+    cancelled = False
     try:
         for future in as_completed(futures):
             cancel.check()
@@ -110,11 +114,12 @@ def _tag_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[tuple
             key, info = result
             by_key[key].append((path, info))
     except Cancelled:
+        cancelled = True
         for future in futures:
             future.cancel()
         raise
     finally:
-        pool.shutdown(wait=True)
+        pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
 
     groups: list[list[Path]] = []
     for entries in by_key.values():
@@ -173,7 +178,11 @@ def cmd_dedupe(args: CmdArgs) -> int:
     args = resolve_args(FEATURE, args)
     cancel = getattr(args, "cancel", NO_CANCEL)
 
-    root = canonical_path(str(args.folder or ""))
+    folder_text = "" if args.folder is None else str(args.folder)
+    if not folder_text.strip():
+        output.message(i18n.t("task.error.folder", path=args.folder or ""))
+        return 2
+    root = canonical_path(folder_text)
     if not root.is_dir():
         output.message(i18n.t("task.error.folder", path=root))
         return 2
@@ -192,7 +201,10 @@ def cmd_dedupe(args: CmdArgs) -> int:
     output.message(i18n.t("dedupe.label.target",
                           value=str(root / DUPLICATES_DIR)))
 
-    files = list(iter_audio(root))
+    skipped_links: list[Path] = []
+    files = list(iter_audio(root, skipped=skipped_links))
+    for path in skipped_links:
+        output.message(i18n.t("task.skip.symlink", name=path.name))
     output.message(i18n.t("task.label.files", value=len(files)))
     output.message()
 
@@ -279,15 +291,10 @@ def cmd_dedupe(args: CmdArgs) -> int:
 
 def _finish(changed: int, total: int, groups: int, errors: int, args: CmdArgs) -> None:
     """Close the run with the same boxed summary as the classic tasks."""
-    line = "=" * 62
-    output.message()
-    output.message(line)
-    output.message(i18n.t("dedupe.done", changed=changed, total=total, groups=groups))
-    if errors:
-        output.message(i18n.t("task.error.count", count=errors))
-    if not args.apply and changed:
-        output.message(i18n.t("dedupe.hint.apply"))
-    output.message(line)
+    output.summary_box(
+        i18n.t("dedupe.done", changed=changed, total=total, groups=groups),
+        errors=errors,
+        hint=i18n.t("dedupe.hint.apply") if not args.apply and changed else "")
 
 
 FEATURE = Feature(
@@ -300,7 +307,8 @@ FEATURE = Feature(
                path_role="source_folder"),
         Option("by", "choice", "content", "cli.dedupe.by",
                flags=("--by",), choices=("content", "tags")),
-        Option("apply", "bool", False, "cli.dedupe.apply", flags=("--apply",)),
+        Option("apply", "bool", False, "cli.dedupe.apply", flags=("--apply",),
+               action=True),
     ),
     writes=True,
 )

@@ -430,20 +430,33 @@ def tsv_row(r):
 
 
 def write_chunks(recs, write: Callable[[str, str], str], limit: int) -> list[str]:
-    """Write one TSV per chunk; ``write`` creates the file and returns its name."""
+    """Write one TSV per chunk; ``write`` creates the file and returns its name.
+
+    Every chunk stays within ``limit`` characters including its header line.
+    When a single row plus header is longer than ``limit``, that row gets a
+    chunk of its own instead of being dropped or written shorter.
+    """
     head = "\t".join(TSV_HEAD)
     by_dir = defaultdict(list)
     for r in recs:
         by_dir[str(Path(r["path"]).parent)].append(tsv_row(r))
-    chunks, cur, size = [], [], len(head)
+    header_size = len(head) + 1
+    chunks: list[list[str]] = []
+    cur: list[str] = []
+    size = header_size
     for d in sorted(by_dir, key=str.casefold):
-        block = by_dir[d]
-        blen = sum(len(x) + 1 for x in block)
-        if cur and size + blen > limit:
-            chunks.append(cur)
-            cur, size = [], len(head)
-        cur.extend(block)
-        size += blen
+        for row in by_dir[d]:
+            row_size = len(row) + 1
+            if cur and size + row_size > limit:
+                chunks.append(cur)
+                cur, size = [], header_size
+            cur.append(row)
+            size += row_size
+            if len(cur) == 1 and size > limit:
+                # An overlong single row is its own chunk, never a reason to
+                # grow the following rows into the same file.
+                chunks.append(cur)
+                cur, size = [], header_size
     if cur:
         chunks.append(cur)
     names = []
@@ -453,7 +466,21 @@ def write_chunks(recs, write: Callable[[str, str], str], limit: int) -> list[str
     return names
 
 
-def prompt_text(lang: str, n_files: int, n_parts: int) -> str:
+def _prompt_part_files(parts: object) -> tuple[str, int]:
+    """Rendered list of the actual TSV names and the number of parts."""
+    if isinstance(parts, int):
+        names = [f"tracks_part{i:02d}.tsv" for i in range(1, parts + 1)]
+    elif isinstance(parts, (list, tuple)):
+        names = [str(name) for name in parts]
+    else:
+        names = [str(parts)]
+    return ", ".join(f"`{name}`" for name in names), len(names)
+
+
+def prompt_text(lang: str, n_files: int, parts: object, rules_text: str = "") -> str:
     """The LLM task text (``export.prompt``) with the placeholders filled in."""
     cols = ", ".join(f"`{c}`" for c in TSV_HEAD)
-    return i18n.t_in(lang, "export.prompt", cols=cols, n=n_files, parts=n_parts)
+    part_files, n_parts = _prompt_part_files(parts)
+    rules = rules_text.strip() or i18n.t_in(lang, "export.prompt.no_rules")
+    return i18n.t_in(lang, "export.prompt", cols=cols, n=n_files, parts=n_parts,
+                     part_files=part_files, rules=rules)

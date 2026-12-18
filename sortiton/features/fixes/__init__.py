@@ -67,13 +67,17 @@ def cmd_fixes(args: CmdArgs) -> int:
         return 2
     try:
         text = csv_path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        output.message(i18n.t("fixes.error.encoding", path=csv_path))
+        return 2
     except OSError as error:
         output.message(i18n.t("fixes.error.read", path=csv_path, error=error))
         return 2
 
     root: Path | None = None
-    root_text = str(getattr(args, "root", "") or "").strip()
-    if root_text:
+    raw_root = getattr(args, "root", "") or ""
+    root_text = "" if raw_root is None else str(raw_root)
+    if root_text.strip():
         root = canonical_path(root_text)
         if not root.is_dir():
             output.message(i18n.t("task.error.folder", path=root))
@@ -109,13 +113,18 @@ def cmd_fixes(args: CmdArgs) -> int:
 
     changed = len(actions)
     errors = len(problems)
-    write_errors = 0
     backup_folder: Path | None = None
 
     if args.apply and actions:
         if getattr(args, "backup", False):
-            backup_folder = _backup_files(root or csv_path.parent,
-                                          [action.path for action in actions])
+            try:
+                backup_folder = backup_files(root or csv_path.parent,
+                                             [action.path for action in actions],
+                                             cancel)
+            except Cancelled:
+                output.message(i18n.t("task.cancelled"))
+                _report(rows, 0, len(skipped), errors, args, None)
+                return 130
             if backup_folder is None:
                 _report(rows, 0, len(skipped), errors, args, None)
                 return 2
@@ -138,7 +147,6 @@ def cmd_fixes(args: CmdArgs) -> int:
                 journal.record_failure("tags", error, path=str(action.path),
                                        before={action.field: action.current})
                 errors += 1
-                write_errors += 1
                 output.message(i18n.t("task.error.file", name=action.path.name,
                                       error=error))
             changed = done
@@ -151,7 +159,7 @@ def cmd_fixes(args: CmdArgs) -> int:
 
     _finish(changed, len(skipped), len(rows), errors, args)
     _report(rows, changed, len(skipped), errors, args, backup_folder)
-    return 1 if write_errors else 0
+    return 1 if errors else 0
 
 
 def _prepare(rows: list[parse.FixRow], root: Path | None
@@ -218,23 +226,17 @@ def _prepare(rows: list[parse.FixRow], root: Path | None
 
 def _write(action: _Action) -> None:
     """Write one correction and remember it in the journal (after the write)."""
-    if write_tags(action.path, {action.field: action.new}) is False:
-        raise RuntimeError(f"tags could not be written: {action.path.name}")
+    write_tags(action.path, {action.field: action.new})
     journal.record_tags(action.path, {action.field: action.current},
                         {action.field: action.new})
 
 
 def _finish(changed: int, skipped: int, total: int, errors: int, args: CmdArgs) -> None:
     """Close the run with the boxed summary every command ends with."""
-    line = "=" * 62
-    output.message()
-    output.message(line)
-    output.message(i18n.t("fixes.done", changed=changed, skipped=skipped, total=total))
-    if errors:
-        output.message(i18n.t("task.error.count", count=errors))
-    if not args.apply and changed:
-        output.message(i18n.t("fixes.hint.apply"))
-    output.message(line)
+    output.summary_box(
+        i18n.t("fixes.done", changed=changed, skipped=skipped, total=total),
+        errors=errors,
+        hint=i18n.t("fixes.hint.apply") if not args.apply and changed else "")
 
 
 def _report(rows: list[parse.FixRow], changed: int, skipped: int, errors: int,
@@ -245,23 +247,20 @@ def _report(rows: list[parse.FixRow], changed: int, skipped: int, errors: int,
                         backup=str(backup_folder) if backup_folder else "")
 
 
-def _backup_files(root: Path, paths: list[Path]) -> Path | None:
-    """Backwards-compatible name for the shared backup helper."""
-    return backup_files(root, paths)
-
-
 FEATURE = Feature(
     key="fixes",
     title_key="fixes.title",
     help_key="cli.fixes.help",
     run=cmd_fixes,
     options=(
-        Option("file", "text", positional=True, help_key="cli.fixes.file",
-               path_role="input_file"),
         Option("root", "folder", None, "cli.fixes.root",
                flags=("-r", "--root"), path_role="source_folder"),
-        Option("apply", "bool", False, "cli.fixes.apply", flags=("--apply",)),
-        Option("backup", "bool", False, "cli.fixes.backup", flags=("--backup",)),
+        Option("file", "text", positional=True, help_key="cli.fixes.file",
+               path_role="input_file"),
+        Option("apply", "bool", False, "cli.fixes.apply", flags=("--apply",),
+               action=True),
+        Option("backup", "bool", False, "cli.fixes.backup", flags=("--backup",),
+               action=True),
     ),
     requires=(Requirement(any_of=(external.MUTAGEN, external.FFPROBE)),
               Requirement(any_of=(external.MUTAGEN, external.FFMPEG),

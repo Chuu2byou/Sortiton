@@ -33,7 +33,6 @@ SAMPLES = ("Artist A/Album One/01 - Song One.flac",
            "Artist B/Album Two/03 - Same Song (2).m4a")
 
 
-@pytest.mark.external
 @pytest.mark.skipif(importlib.util.find_spec("mutagen") is None, reason="mutagen not installed")
 def test_tag_reader() -> None:
     """``read_info`` reads all eight fields for every supported format."""
@@ -63,7 +62,6 @@ def test_tag_reader() -> None:
         check(f"read_info fills all eight fields ({ext})", not wrong, str(wrong))
 
 
-@pytest.mark.external
 @pytest.mark.skipif(importlib.util.find_spec("mutagen") is None, reason="mutagen not installed")
 def test_probe_tags_keeps_its_five_text_fields() -> None:
     """``probe_tags`` keeps the five text fields and the ``"; "`` separator.
@@ -119,6 +117,51 @@ def test_probe_tags_includes_track_disc_and_year() -> None:
               f"{label}: {values}")
         check(f"{label}: year is available", values.get("year") == "2024",
               f"{label}: {values}")
+
+
+def test_probe_many_keeps_unreadable_order_and_context() -> None:
+    """The batch reader fills ``unreadable`` deterministically and keeps context."""
+    import contextvars
+
+    from sortiton import output, tags
+
+    paths = [Path("a.mp3"), Path("b.mp3"), Path("c.mp3"), Path("d.mp3")]
+
+    def fake_read(path: Path):
+        if path.name == "a.mp3":
+            return tags.TrackInfo(error=tags.UNREADABLE)
+        if path.name == "b.mp3":
+            raise OSError("kaputt")
+        if path.name == "c.mp3":
+            return tags.TrackInfo(error=tags.UNREADABLE)
+        return tags.TrackInfo(title=["Song"])
+
+    unreadable: list[Path] = []
+    with mock.patch.object(tags, "read_info", side_effect=fake_read):
+        values = tags.probe_many(paths, unreadable=unreadable)
+    check("unreadable keeps the input order",
+          unreadable == [paths[0], paths[1], paths[2]], str(unreadable))
+    check("the readable file still returns its tags",
+          values[3]["title"] == "Song" and values[0]["title"] == "",
+          str(values))
+
+    marker = contextvars.ContextVar("marker", default="missing")
+    seen: list[str] = []
+
+    def read_context(_path: Path):
+        seen.append(marker.get())
+        return tags.TrackInfo()
+
+    context = output.RunContext(log_to_file=False)
+
+    def action() -> int:
+        marker.set("inherited")
+        tags.probe_many([Path("song.mp3")])
+        return 0
+
+    with mock.patch.object(tags, "read_info", side_effect=read_context):
+        context.execute(action)
+    check("pool workers inherit the run context", seen == ["inherited"], str(seen))
 
 
 @pytest.mark.skipif(importlib.util.find_spec("mutagen") is None, reason="mutagen not installed")
@@ -192,3 +235,82 @@ def test_mutagen_write_is_atomic_on_failure() -> None:
 
         check("the original is unchanged", path.read_bytes() == original)
         check("the temporary file was removed", not list(Path(tmp).glob(".sortiton-*")))
+
+
+def test_mp4_pairs_rejects_invalid_numbers() -> None:
+    """Malformed track/disc strings raise a clear ValueError, not raw int()."""
+    from sortiton.tags import _mp4_pairs
+
+    assert _mp4_pairs("3/12") == [(3, 12)]
+    assert _mp4_pairs("3") == [(3, 0)]
+    with pytest.raises(ValueError):
+        _mp4_pairs("A1")
+    with pytest.raises(ValueError):
+        _mp4_pairs("3/abc")
+
+
+def test_write_tags_wraps_any_writer_failure_in_runtime_error() -> None:
+    """The documented contract is True or RuntimeError, never another error."""
+    from sortiton import tags
+
+    with tempfile.TemporaryDirectory() as tmp:
+        song = Path(tmp) / "song.mp3"
+        song.write_bytes(b"x")
+        with mock.patch.object(tags, "_write_mutagen",
+                               side_effect=RuntimeError("mutagen failed")), \
+                mock.patch.object(tags, "_write_ffmpeg",
+                                  side_effect=OSError("disk full")):
+            with pytest.raises(RuntimeError):
+                tags.write_tags(song, {"artist": "X"})
+
+
+def test_ffprobe_command_has_double_dash_and_no_stdin() -> None:
+    """A path starting with '-' is not an option; ffprobe cannot read stdin."""
+    import subprocess
+
+    from sortiton import tags
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((list(command), kwargs))
+        return subprocess.CompletedProcess(
+            command, 0, '{"streams": [], "format": {}}', "")
+
+    with mock.patch.object(tags.subprocess, "run", side_effect=fake_run):
+        tags._ffprobe_info(Path("-dash.mp3"))
+    command, kwargs = calls[0]
+    assert "--" in command
+    assert command.index("--") < command.index("-dash.mp3")
+    assert kwargs.get("stdin") is subprocess.DEVNULL
+
+
+@pytest.mark.skipif(importlib.util.find_spec("mutagen") is None, reason="mutagen not installed")
+def test_wav_tags_roundtrip_and_missing_value_is_not_success() -> None:
+    """WAV tags are written through ID3, read back and verified."""
+    import subprocess
+
+    from sortiton import tags
+
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = Path(tmp) / "tone.wav"
+        try:
+            built = subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                 "sine=frequency=440:duration=0.2", "-ar", "8000", "-ac", "1",
+                 str(wav)],
+                capture_output=True, check=False)
+        except OSError:
+            pytest.skip("ffmpeg is missing")
+        if built.returncode != 0 or not wav.is_file():
+            pytest.skip("ffmpeg could not build a WAV")
+
+        check("a WAV accepts title and disc", tags.write_tags(
+            wav, {"title": "Titel", "disc": "2"}))
+        info = tags.read_info(wav)
+        check("the WAV title is readable", info.title == ["Titel"], str(info.title))
+        check("the WAV disc is readable", info.disc == ["2"], str(info.disc))
+
+        with mock.patch.object(tags, "_write_mutagen", return_value=True):
+            with pytest.raises(RuntimeError):
+                tags.write_tags(wav, {"title": "Nicht geschrieben"})

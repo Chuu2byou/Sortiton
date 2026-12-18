@@ -11,7 +11,7 @@
 #   sortiton-<version>-linux-<arch>.tar.gz
 #   Sortiton-<version>-<arch>.AppImage (only with --appimage)
 #
-# tkinter and mutagen go inside, ffmpeg does not - the app calls ffprobe/ffmpeg
+# PySide6 and mutagen go inside, ffmpeg does not - the app calls ffprobe/ffmpeg
 # on the target machine. The export feature needs no extra flag: it is imported
 # statically by features/__init__.py, so PyInstaller finds it (there is no
 # plugin loader). Needs PyInstaller (requirements-dev.txt) and, for the
@@ -51,6 +51,7 @@ common=(
     --distpath "$dist"
     --specpath "$ROOT/build"
     --collect-submodules mutagen
+    --exclude-module tkinter
     --exclude-module pylint
     --exclude-module astroid
 )
@@ -71,7 +72,22 @@ python3 -m PyInstaller "${common[@]}" \
     --name Sortiton \
     --workpath "$ROOT/build/work-gui" \
     --add-data "$ROOT/assets/icon.png:assets" \
-    sortiton_gui.py
+    sortiton_qt.py
+
+step "Qt translations"
+# The context menus (Undo, Copy, ...) come from Qt itself, so the two base
+# translations travel with the app.  A missing file only keeps the menus
+# English - it must not fail the build.
+qt_translations="$(python3 -c 'from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath))' 2>/dev/null || true)"
+for name in qtbase_en.qm qtbase_de.qm; do
+    if [ -n "$qt_translations" ] && [ -f "$qt_translations/$name" ]; then
+        mkdir -p "$dist/Sortiton/translations"
+        cp "$qt_translations/$name" "$dist/Sortiton/translations/$name"
+    else
+        printf '   %s not found%s - context menus stay English\n' "$name" \
+            "${qt_translations:+ in $qt_translations}" >&2
+    fi
+done
 
 step "CLI (single file)"
 python3 -m PyInstaller "${common[@]}" \

@@ -7,7 +7,6 @@ import json
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 from array import array
 from collections import Counter, defaultdict
@@ -17,6 +16,7 @@ from pathlib import Path
 
 from ... import config, i18n, output
 from ...cancel import NO_CANCEL, CancelToken, Cancelled
+from ...fileops import atomic_write_text
 from .analysis import lst, norm
 
 _popcount = (lambda x: x.bit_count()) if hasattr(int, "bit_count") else (lambda x: bin(x).count("1"))
@@ -85,7 +85,7 @@ def _legacy_fp_cache_path(key: str) -> Path:
 def fp_cache_path(root: Path) -> Path:
     """Fingerprint cache for ``root`` under ``SORTITON_CACHE_DIR``."""
     key = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:16]
-    base = config.CACHE_DIR / "fingerprints"
+    base = config.current_paths().cache_dir / "fingerprints"
     base.mkdir(parents=True, exist_ok=True)
     target = base / f"fp_{key}.json"
     if not target.exists():
@@ -176,7 +176,7 @@ def compute_fingerprints(recs, root: Path, secs: int,
     failed = 0
     failed_paths = []
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures = [pool.submit(work, item) for item in todo]
+    futures = [output.submit_with_context(pool, work, item) for item in todo]
     cancelled = False
     try:
         for n, future in enumerate(as_completed(futures), 1):
@@ -187,7 +187,8 @@ def compute_fingerprints(recs, root: Path, secs: int,
                 cache[recs[i]["path"]] = {"meta": meta, "k": cache_key, "fp": fp}
             else:
                 failed += 1
-                failed_paths.append((recs[i]["path"], error or "unbekannter Fehler"))
+                failed_paths.append((recs[i]["path"], error or i18n.t(
+                    "export.fp.unknown_error")))
             output.progress(n, len(todo), i18n.t("export.fp.progress"))
     except Cancelled:
         cancelled = True
@@ -197,22 +198,10 @@ def compute_fingerprints(recs, root: Path, secs: int,
     finally:
         pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
     if todo or cache_changed:
-        tmp_path = None
         try:
-            with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", dir=cache_file.parent,
-                    prefix=f".{cache_file.name}.", suffix=".tmp", delete=False) as tmp:
-                tmp_path = Path(tmp.name)
-                json.dump(cache, tmp)
-            tmp_path.replace(cache_file)
+            atomic_write_text(cache_file, json.dumps(cache))
         except OSError:
             pass
-        finally:
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
     if failed:
         text = "\n".join(f"{path}\t{error.replace(chr(9), ' ').replace(chr(10), ' ')}"
                          for path, error in failed_paths) + "\n"

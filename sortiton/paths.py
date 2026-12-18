@@ -37,9 +37,9 @@ def check_core_paths(source: str | Path | None, target: str | Path | None,
     Relative paths are resolved from the process working directory.
     A target above the source is allowed. Validation does not create folders.
     """
-    source_text = str(source or "").strip()
-    target_text = str(target or "").strip()
-    if not source_text:
+    source_text = "" if source is None else str(source)
+    target_text = "" if target is None else str(target)
+    if not source_text.strip():
         return PathCheck(None, None, PathProblem.SOURCE_MISSING)
     try:
         root = Path(source_text).expanduser()
@@ -48,7 +48,8 @@ def check_core_paths(source: str | Path | None, target: str | Path | None,
     except (OSError, RuntimeError, ValueError):
         return PathCheck(None, None, PathProblem.SOURCE_INVALID)
     try:
-        dest = Path(target_text).expanduser() if target_text else None
+        dest = (Path(target_text).expanduser()
+                if target_text.strip() else None)
     except (OSError, RuntimeError, ValueError):
         return PathCheck(root, None, PathProblem.TARGET_INVALID)
     if dest is None:

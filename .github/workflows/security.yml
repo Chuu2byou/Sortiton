@@ -47,7 +47,7 @@ jobs:
     # -ll: medium severity and above. The low findings are the subprocess calls
     # and try/except-pass blocks the program is built from - on purpose.
     - name: Run bandit
-      run: bandit -r sortiton sortiton.py sortiton_gui.py tests tools -ll
+      run: bandit -r sortiton sortiton.py sortiton_qt.py tests tools -ll
 
   pip-audit:
     name: pip-audit (dependencies)

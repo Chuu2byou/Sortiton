@@ -6,16 +6,14 @@
 
 Starts the real window on a synthetic folder, runs a preview and stores it as
 ``assets/screenshot.png``. Everything is synthetic - the image is committed, so
-it must never show a real collection or a home directory. Only the Sortiton
-window itself is captured and the result is checked against its size, so no
-other program can end up in the picture. Needs ffmpeg and ImageMagick
-``import`` (or spectacle).
+it must never show a real collection or a home directory. Qt grabs the window
+itself, so only Sortiton can end up in the picture and no display or external
+screenshot tool is needed. Needs ffmpeg.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -81,84 +79,20 @@ def build_library(music: Path) -> int:
     return number
 
 
-def png_size(path: Path) -> tuple[int, int] | None:
-    """Width and height of a PNG, read from its header (no tool needed)."""
-    try:
-        with path.open("rb") as handle:
-            header = handle.read(24)
-    except OSError:
-        return None
-    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n":
-        return None
-    return (int.from_bytes(header[16:20], "big"),
-            int.from_bytes(header[20:24], "big"))
-
-
-def looks_like_window(path: Path, window: tuple[int, int],
-                      screen: tuple[int, int]) -> bool:
-    """Whether the stored image really shows the Sortiton window.
-
-    The images are committed, so the run must never leave a picture of
-    something else behind. The size has to match the window - decorations
-    added - and must not be the whole screen.
-    """
-    size = png_size(path)
-    if size is None or size == screen:
-        return False
-    return abs(size[0] - window[0]) <= 40 and abs(size[1] - window[1]) <= 60
-
-
-def capture(path: Path, window_id: str, window: tuple[int, int],
-            screen: tuple[int, int]) -> bool:
-    """Store the Sortiton window - never another window, never the screen.
-
-    ImageMagick gets the window id from Tk and can therefore only photograph
-    that one window. Spectacle has no such option, so its active-window shot
-    is only kept when the size check confirms it. The whole screen is never
-    captured: the user may have anything on it.
-
-    Every attempt lands in a scratch file next to the target and only replaces
-    it once the check passed - a failed run must not delete the picture that is
-    committed in the repository.
-    """
-    attempts: list[tuple[str, list[str]]] = []
-    if shutil.which("import") is not None:
-        attempts.append(("import", ["-window", window_id]))
-    if shutil.which("spectacle") is not None:
-        attempts.append(("spectacle", ["-b", "-n", "-a"]))
-
-    # The scratch file keeps the .png suffix on purpose: ImageMagick picks the
-    # output format from the extension and would write rubbish without it.
-    shot = path.with_name(path.stem + ".new" + path.suffix)
-    for tool, options in attempts:
-        shot.unlink(missing_ok=True)
-        if tool == "import":
-            argv = [tool, *options, str(shot)]
-        else:
-            argv = [tool, *options, "-o", str(shot)]
-        result = subprocess.run(argv, check=False, capture_output=True)
-        if result.returncode != 0 or not shot.is_file():
-            continue
-        if looks_like_window(shot, window, screen):
-            shot.replace(path)
-            return True
-        print(f"  rejected {tool}: {png_size(shot)} is not the window "
-              f"{window[0]}x{window[1]}", file=sys.stderr)
-        shot.unlink(missing_ok=True)
-    shot.unlink(missing_ok=True)
-    return False
-
-
 def shoot(work: Path) -> bool:
-    """Build the window on the demo library, run a preview and capture it.
+    """Build the window on the demo library, run a preview and store it.
 
-    True only when the picture was really taken: the picture on disk says
-    nothing, because a failed run leaves the previous one in place.
+    Qt grabs the window directly: the picture cannot contain another program
+    and the tool works on a headless machine.
     """
     music = work / "Music"
+    library = work / "Library"
     os.environ.update({
+        # A throw-away HOME makes the folder fields read as ~/Music and
+        # ~/Library; the temporary directory stays out of the picture.
+        "HOME": str(work),
         "SORTITON_FOLDER": str(music),
-        "SORTITON_TARGET": str(work / "target"),
+        "SORTITON_TARGET": str(library),
         "SORTITON_RULES": str(work / "my_rules.ini"),
         "SORTITON_LOG_DIR": str(work / "logs"),
         "SORTITON_BACKUP_DIR": str(work / "backups"),
@@ -166,60 +100,60 @@ def shoot(work: Path) -> bool:
         # The screenshot is English; a SORTITON_LANG of the caller must not
         # leak into the picture.
         "SORTITON_LANG": "en",
+        "SORTITON_THEME": "dark",
+        "SORTITON_NO_WINDOW_STATE": "1",
+        # A direct grab needs no compositor; this also works over SSH.
+        "QT_QPA_PLATFORM": "offscreen",
     })
-    (work / "target").mkdir(parents=True, exist_ok=True)
+    library.mkdir(parents=True, exist_ok=True)
     (work / "my_rules.ini").write_text(DEMO_RULES, encoding="utf-8")
     (work / "settings.ini").write_text("[general]\nbackup = true\n",
                                        encoding="utf-8")
 
     sys.path.insert(0, str(ROOT))
-    import tkinter as tk                       # noqa: PLC0415 (env is set now)
-    from sortiton import settings              # noqa: PLC0415
-    from sortiton.gui.app import SortitonGUI   # noqa: PLC0415
+    from PySide6.QtWidgets import QApplication  # noqa: PLC0415 (env is set now)
+    from sortiton import palette, settings     # noqa: PLC0415
+    from sortiton.gui_qt import theme          # noqa: PLC0415
+    from sortiton.gui_qt.window import MainWindow  # noqa: PLC0415
 
     settings.apply_language()
+    app = QApplication([])
+    app.setApplicationName("Sortiton")
+    theme.apply(app, palette.resolve_theme())
+
+    window = MainWindow()
+    window.resize(1456, 1008)
+    window.show()
+    app.processEvents()
+
+    def wait_for(worker, deadline: float) -> None:
+        while worker.running and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.05)
+        app.processEvents()
+
+    deadline = time.monotonic() + 120
+    # The startup scan still runs on the first page; let it finish, then build
+    # the all-in-one preview with both folders and readable home paths.
+    wait_for(window.scanner, deadline)
+    window._show_page("all")                 # noqa: SLF001
+    widgets = window._pages["all"]
+    widgets["source"].setText("~/Music")
+    widgets["target"].setText("~/Library")
+    window._refresh_folder_stats("all")      # noqa: SLF001
+    wait_for(window.scanner, deadline)
+    window._run_core("all", False)           # noqa: SLF001
+    wait_for(window.runner, deadline)
+    time.sleep(0.5)
 
     target = ROOT / "assets" / "screenshot.png"
-    deadline = time.monotonic() + 120
-    taken = False
-
-    root = tk.Tk()
-    gui = SortitonGUI(root)
-
-    def start_preview() -> None:
-        # The same call the "Create preview" button makes - the window is driven
-        # from the outside on purpose, so the shot shows a reachable state.
-        gui._run_tags(False)                 # noqa: SLF001
-        root.after(400, wait_for_run)
-
-    def wait_for_run() -> None:
-        if time.monotonic() > deadline:
-            root.quit()
-            return
-        if gui.running:
-            root.after(200, wait_for_run)
-            return
-        root.after(900, take)
-
-    def take() -> None:
-        nonlocal taken
-        root.lift()
-        root.update()
-        time.sleep(1.2)                      # give the compositor a moment
-        window = (root.winfo_width(), root.winfo_height())
-        screen = (root.winfo_screenwidth(), root.winfo_screenheight())
-        window_id = hex(root.winfo_id())
-        print(f"  window {window[0]}x{window[1]} ({window_id}), "
-              f"screen {screen[0]}x{screen[1]}")
-        taken = capture(target, window_id, window, screen)
-        print(f"  {'ok ' if taken else 'FAIL'} {target.relative_to(ROOT)}")
-        root.quit()
-
-    root.after(900, start_preview)
-    try:
-        root.mainloop()
-    finally:
-        root.destroy()
+    window.repaint()
+    app.processEvents()
+    pixmap = window.grab()
+    taken = not pixmap.isNull() and pixmap.save(str(target), "PNG")
+    print(f"  window {pixmap.width()}x{pixmap.height()}")
+    print(f"  {'ok ' if taken else 'FAIL'} {target.relative_to(ROOT)}")
+    window.close()
     return taken
 
 
@@ -230,9 +164,7 @@ def main() -> int:
     count = build_library(work / "Music")
     print(f"demo library: {work / 'Music'} ({count} files)")
     if not shoot(work):
-        print("  no screenshot taken - needs a display and ImageMagick ''import'' "
-              "(or spectacle) and it must be the Sortiton window that gets "
-              "captured; the stored picture was left untouched", file=sys.stderr)
+        print("  no screenshot written; ffmpeg and PySide6 are required", file=sys.stderr)
         return 1
     return 0
 

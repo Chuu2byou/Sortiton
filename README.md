@@ -2,122 +2,82 @@
 
 <img src="assets/icon.png" width="64" alt="App icon">
 
-Sortiton organises music on Linux: it cleans tags, renames files, and sorts them
-into a library.
+Sortiton organises music on Linux: clean tags, rename files, sort into folders.
 
 ![Interface of Sortiton](assets/screenshot.png)
 
 ## Features
 
-- Clean tags, rename files, and sort music, individually or together.
-- Preview changes before applying them; undo runs when needed.
-- Define artist and genre corrections in `my_rules.ini`.
-- Find duplicates, apply CSV corrections, and export reports for an LLM.
-- Avoid overwriting files: conflicting names get a numbered suffix; identical
-  files are skipped.
+- Clean tags, rename files, sort, or do all three at once.
+- Preview before applying; undo any run.
+- Artist, genre and protected-name rules in `my_rules.ini`.
+- Dedupe, CSV corrections and LLM export.
+- Never overwrites: numbered suffixes, identical files skipped.
 
-## Installation
+## Install
 
-### Release files
-
-The release files require no installation apart from ffmpeg.
-
-| File | Usage |
+| Variant | Usage |
 | --- | --- |
-| `Sortiton-<version>-x86_64.AppImage` | Make executable (`chmod +x`) and run. Requires `libfuse2`. |
-| `sortiton-<version>-linux-x86_64.tar.gz` | Unpack and run `Sortiton/Sortiton`. The same folder contains `sortiton`, the command-line tool. |
+| `Sortiton-*.AppImage` | `chmod +x`, needs `libfuse2` |
+| `sortiton-*.tar.gz` | Unpack, run `Sortiton/Sortiton` |
+| Source (Python 3.12+) | `pipx install "git+https://github.com/Chuu2byou/Sortiton.git"` |
 
-Both are available under Releases; `SHA256SUMS` lists their checksums.
-Tkinter and mutagen are bundled; ffmpeg is not. Logs, backups, `settings.ini`
-and `my_rules.ini` are stored in `~/.local/share/sortiton/`.
-The `SORTITON_DATA_DIR` variable changes this location.
+Releases include PySide6 and mutagen; `ffmpeg` is required.
+Optional: `pipx inject sortiton mutagen` for faster tag writing.
 
-### From source (Python 3.12 or newer)
+Data lives in `~/.local/share/sortiton/`; `SORTITON_DATA_DIR` changes it.
+
+## Start
 
 ```bash
-sudo apt install ffmpeg python3-tk        # Debian/Ubuntu
-sudo pacman -S ffmpeg tk                  # Arch/Manjaro
-sudo dnf install ffmpeg python3-tkinter   # Fedora
-
-sudo apt install python3-mutagen          # optional: faster tag writing
-sudo apt install kdialog                  # optional: native KDE dialogs
-
-pipx install "git+https://github.com/Chuu2byou/Sortiton.git"
-pipx inject sortiton mutagen              # optional: faster tag writing
+sortiton-gui        # Qt window; sortiton-qt is the same
+sortiton --help     # command line
 ```
 
-This installs the commands `sortiton` (command line) and `sortiton-gui`
-(graphical interface). `python -m sortiton.gui` is equivalent to the latter.
-In a virtual environment, `pip install ".[mutagen]"` includes mutagen.
+From a checkout: `python3 sortiton_qt.py`.
 
-## Command line
+## Commands
 
-Without `--apply`, every command runs as a preview only. Nothing is changed.
+Without `--apply` every command is a preview.
+
+| Command | Purpose |
+| --- | --- |
+| `tags` | Clean artist, album, title, genre |
+| `rename` | Rename to `%artist% - %title%` |
+| `sort` | Sort into `Artist/Album` |
+| `all` | Tags + rename + sort |
+| `scan` | Count files, albums, artists |
+| `dedupe` | Find or move duplicates |
+| `fixes` | Apply CSV corrections |
+| `export` | Reports for an LLM |
+| `rules` | Check or create `my_rules.ini` |
+| `restore` | Undo a run |
 
 ```bash
-sortiton tags   ~/Downloads/Music              # clean tags (in-place)
-sortiton tags   ~/Downloads/Music ~/Music --move --apply  # clean tags and sort
-sortiton rename ~/Downloads/Music --apply      # %artist% - %title% (in-place)
-sortiton rename ~/Downloads/Music ~/Music --move --apply  # rename and sort
+sortiton tags   ~/Downloads/Music
+sortiton tags   ~/Downloads/Music ~/Clean
+sortiton rename ~/Downloads/Music --apply
 sortiton sort   ~/Downloads/Music ~/Music --move --apply
 sortiton all    ~/Downloads/Music ~/Music --move --apply
-sortiton scan   ~/Music                        # count files/albums/artists
-sortiton export ~/Music                        # write reports for an LLM
-sortiton fixes  changes.csv --root ~/Music     # preview CSV corrections
-sortiton dedupe ~/Music                        # preview exact duplicates
-sortiton dedupe ~/Music --apply                # move them to .duplicates
-sortiton rules  --template                     # create my_rules.ini
-sortiton restore --list                        # list runs that can be undone
-sortiton restore --apply                       # undo the last run
+sortiton dedupe ~/Music --apply
+sortiton restore --apply
 ```
 
-In the source tree, the same commands run as `python3 sortiton.py …`.
-
-Placeholders for file names: `%artist%`, `%albumartist%`, `%album%`, `%title%`.
-The default is `%artist% - %title%`.
-
-Use `sortiton --help` or `sortiton <command> --help` for all options. For example,
-`--track-format` controls track and disc number formatting, and `--diff` shows
-tag changes.
+Placeholders: `%artist%`, `%albumartist%`, `%album%`, `%title%`, `%track%`,
+`%disc%`, `%year%`.
+Default: `%artist% - %title%`. `sortiton <command> --help` lists all options.
 
 ### Folders and targets
 
-- For tag cleaning and renaming, an empty target means changes are made in the source folder. Sorting and the all-in-one operation require a target.
-- The target cannot be the source or one of its subfolders; a parent folder is allowed. Export reports must also be outside the source. Dedupe (`.duplicates`) and CSV corrections intentionally modify the source.
-- The GUI saves the most recently used folders for core pages and tools in `settings.ini`. `SORTITON_FOLDER` and `SORTITON_TARGET` take precedence on the next launch; an invalid target is left empty and must be selected again. Without a saved or explicitly configured target, the target for sorting and the all-in-one operation is empty.
-- Relative paths are resolved from the process working directory. Before preview and execution, Sortiton checks whether the target folder exists or can be created; permissions may still change afterwards.
-
-## Export for an LLM
-
-`sortiton export ~/Music` creates reports and track lists for a large language
-model, by default in `~/Downloads/Sortiton`. The export does not change music
-files. Use `--fingerprint` for duplicate reports (requires `fpcalc`) or `--jsonl`
-for raw tags.
-
-## Find duplicates (`dedupe`)
-
-`sortiton dedupe ~/Music` scans a folder and previews which files it would
-move. Nothing is deleted: every duplicate is moved into a hidden
-`.duplicates/` folder below the scanned root, with its relative path preserved.
-The next scan ignores that folder automatically.
-
-```bash
-sortiton dedupe ~/Music                 # preview
-sortiton dedupe ~/Music --apply         # move the duplicates
-sortiton restore                        # preview the undo
-sortiton restore --apply                # move them back
-```
-
-By default, only byte-for-byte identical files are considered duplicates.
-`--by tags` also matches artist, title, album, and duration; it requires mutagen
-or ffprobe and can group different recordings. Review the preview carefully.
-
-The same feature is available in the GUI under Tools → Duplicates.
+- Empty target for `tags`/`rename`: change in place. With target: copy there,
+  change only the copies.
+- `sort` and `all` require a target outside the source.
+- `all` without `--move` changes only the copies in the target; the source
+  keeps its names and tags. With `--move` the source is sorted away.
+- Target cannot be the source or a subfolder; a parent is allowed.
+- `SORTITON_FOLDER` and `SORTITON_TARGET` preset the GUI folders.
 
 ## Custom rules (`my_rules.ini`)
-
-Artist names and other collection-specific corrections belong in `my_rules.ini`
-rather than in the code. The file is read on every run.
 
 ```ini
 [Artist]                   # custom spellings (case-insensitive)
@@ -126,7 +86,7 @@ Sample Band = Sample Band Official
 [Artist Regex]             # regular expressions; groups such as \1 work
 (?i)\bsample\s+band\b = Sample Band
 
-[Genre]                    # unify spellings; an empty value deletes the genre
+[Genre]                    # unify spellings; empty value deletes the genre
 synthpop = Synth-Pop
 junkgenre =
 
@@ -135,54 +95,51 @@ Example & Co
 Foo/Bar = Foo / Bar
 ```
 
-- Create a template with `sortiton rules --template`, or use "Custom Rules …"
-  in the GUI.
-- Run `sortiton rules` to check loaded rules and warnings; use `--builtin` to
-  list built-in rules.
-- Use `[Protected]` to keep names containing separators together. Protected
-  names take precedence over `[Artist]` rules; use `K/DA = K／DA` in
-  `[Protected]` to also change the spelling.
+- Create with `sortiton rules --template` or "Custom Rules" in the GUI.
+- `sortiton rules` checks the loaded rules and warnings.
+- `[Protected]` keeps names with separators together and takes precedence
+  over `[Artist]`; `K/DA = K／DA` changes the spelling too.
 
-## Logs, backup, and undo
+## Export for an LLM
 
-Runs create logs and journals in `logs/`. Backups before tag changes are enabled
-by default in the GUI; on the command line, use `--backup`. Restore uses the
-journal to reverse changes, including duplicate moves.
+`sortiton export ~/Music` writes reports to `~/Downloads/Sortiton` without
+changing music files. `00_prompt.md` contains the task text and active rules.
+Use `--fingerprint` for duplicate reports (needs `fpcalc`) or `--jsonl` for
+raw tags. The answer comes back as an INI block and a `path;field;old;new` CSV
+for `sortiton fixes`.
 
-```bash
-sortiton restore --list            # list runs that can be undone
-sortiton restore                   # preview the undo
-sortiton restore --apply           # perform the undo
-```
+## Duplicates
+
+`sortiton dedupe ~/Music` previews exact duplicates; `--apply` moves them to
+`.duplicates/` below the scanned root. Nothing is deleted. `--by tags` also
+matches artist, title, album and duration and needs mutagen or ffprobe.
+`sortiton restore --apply` moves them back.
+
+## Logs, backup and undo
+
+Runs create logs and journals in `logs/`. Backups are on by default in the GUI;
+use `--backup` on the CLI. `sortiton restore --list` lists undoable runs,
+`sortiton restore --apply` reverses the last run that actually changed something.
 
 ## Environment variables
 
 | Variable | Meaning |
 | --- | --- |
-| `SORTITON_DATA_DIR` | Data folder of the released app (`~/.local/share/sortiton`) |
+| `SORTITON_DATA_DIR` | Data folder (`~/.local/share/sortiton`) |
 | `SORTITON_RULES` | Path to `my_rules.ini` |
-| `SORTITON_LOG_DIR` | Folder for log files |
-| `SORTITON_BACKUP_DIR` | Folder for backups |
+| `SORTITON_LOG_DIR` | Log folder |
+| `SORTITON_BACKUP_DIR` | Backup folder |
 | `SORTITON_SETTINGS` | Path to `settings.ini` |
-| `SORTITON_EXPORT_DIR` | Folder for the export reports |
-| `SORTITON_CACHE_DIR` | Folder for the fingerprint cache |
-| `SORTITON_BACKUP` | `false` disables the backup |
-| `SORTITON_JOURNAL` | `false` disables the run journal (restore then has nothing to work with) |
-| `SORTITON_FOLDER` / `SORTITON_TARGET` | GUI source folder / library target for sorting and the all-in-one operation; override saved values |
-| `SORTITON_UI_SCALE` | UI scale of the GUI, e.g. `1.25` (default: screen DPI) |
+| `SORTITON_EXPORT_DIR` | Export folder |
+| `SORTITON_CACHE_DIR` | Fingerprint cache |
+| `SORTITON_BACKUP` | `false` disables backups |
+| `SORTITON_JOURNAL` | `false` disables the journal (undo then unavailable) |
+| `SORTITON_FOLDER` / `SORTITON_TARGET` | GUI source / library target |
+| `SORTITON_QT_SCALE` | Extra UI scale, e.g. `1.25` |
 
-## Contributing
+## Development
 
-Bug reports and pull requests go through the issue tracker.
-Before submitting a patch, run both of the following:
-
-```bash
-tools/checks.sh       # syntax, imports, pytest, pylint, CLI
-tools/build_app.sh    # freeze the program (tar.gz, --appimage)
-```
-
-`CONTRIBUTING.md` describes the project layout, what the checks do,
-and how a release is made.
+Run `tools/checks.sh` and `tools/build_app.sh`; see `CONTRIBUTING.md`.
 
 ## License
 

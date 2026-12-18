@@ -60,7 +60,8 @@ def version(tool: Tool) -> str:
     for flag in VERSION_FLAGS:
         try:
             result = subprocess.run([tool.binary, flag], capture_output=True,
-                                    text=True, timeout=VERSION_TIMEOUT, check=False)
+                                    text=True, stdin=subprocess.DEVNULL,
+                                    timeout=VERSION_TIMEOUT, check=False)
         except (OSError, subprocess.SubprocessError):
             continue
         if result.returncode == 0:

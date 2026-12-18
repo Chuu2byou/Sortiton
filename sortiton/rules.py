@@ -1,9 +1,8 @@
-"""Rules: built-in tables, your own rules (my_rules.ini) and the text cleanup."""
+"""Rules: your own rules (my_rules.ini) and the text cleanup."""
 
 from __future__ import annotations
 
 import configparser
-import importlib
 import re
 import threading
 from dataclasses import dataclass
@@ -11,82 +10,52 @@ from pathlib import Path
 
 from . import config, i18n
 from .config import INVISIBLE
-
-GENRE_ALIASES = {
-    "jpop": "J-Pop", "j pop": "J-Pop", "j-pop": "J-Pop",
-    "jrock": "J-Rock", "j rock": "J-Rock", "j-rock": "J-Rock",
-    "kpop": "K-Pop", "k pop": "K-Pop", "k-pop": "K-Pop",
-    "cpop": "C-Pop", "c pop": "C-Pop", "c-pop": "C-Pop",
-    "vtuber": "VTuber", "vocaloid": "Vocaloid",
-}
-
-ARTIST_FIXES: tuple[tuple[str, str], ...] = (
-    (r"\s+from\s+", "; "),
-    (r"\s+with\s+", "; "),
-    (r"  +", " "),
-    (r"nu{16,}", "nunununununununu"),
-)
-
-_ARTIST_FIXES_COMPILED: tuple[tuple[re.Pattern, str], ...] = tuple(
-    (re.compile(pattern), replacement) for pattern, replacement in ARTIST_FIXES
-)
+from .fileops import atomic_write_text
 
 MAX_CUSTOM_REGEX_LENGTH = 500
 MAX_CUSTOM_REGEX_INPUT = 512
 
+#: Marks a rules file that already contains the shipped default rules.
+DEFAULT_RULES_MARKER = "# Sortiton default rules: v1"
 
-def builtin_rules_text() -> str:
-    """Commented overview of ALL built-in rules (template, GUI and CLI)."""
-    lines = [
-        i18n.t("rules.overview.header1"),
-        i18n.t("rules.overview.header2"),
-        i18n.t("rules.overview.header3"),
-        i18n.t("rules.overview.header4"),
-        i18n.t("rules.overview.header5"),
-        "#",
-        i18n.t("rules.overview.separator_title"),
-        i18n.t("rules.overview.separator1"),
-        i18n.t("rules.overview.separator2"),
-        "#",
-        i18n.t("rules.overview.genre_title"),
-    ]
-    for old, new in GENRE_ALIASES.items():
-        lines.append(f"#      {old} = {new}")
-    lines += [
-        i18n.t("rules.overview.genre_fixed"),
-        i18n.t("rules.overview.genre_f1"),
-        i18n.t("rules.overview.genre_f2"),
-        i18n.t("rules.overview.genre_f3"),
-        "#",
-        i18n.t("rules.overview.artist_title"),
-        i18n.t("rules.overview.artist_sub1"),
-        i18n.t("rules.overview.artist_sub2"),
-        i18n.t("rules.overview.artist_sub3"),
-    ]
-    for pattern, replacement in ARTIST_FIXES:
-        lines.append(f'#      "{pattern}" = "{replacement}"')
-    lines += [
-        i18n.t("rules.overview.artist_fixed"),
-        i18n.t("rules.overview.artist_f1"),
-        i18n.t("rules.overview.artist_f2"),
-        i18n.t("rules.overview.artist_f3"),
-        i18n.t("rules.overview.artist_f4"),
-        i18n.t("rules.overview.artist_f5"),
-        i18n.t("rules.overview.artist_f6"),
-        i18n.t("rules.overview.artist_f7"),
-        i18n.t("rules.overview.artist_f8"),
-        i18n.t("rules.overview.artist_f9"),
-        "#",
-        i18n.t("rules.overview.protected_title"),
-        "#      Example & Co",
-        "#      Foo/Bar = Foo / Bar",
-    ]
-    return "\n".join(lines)
+#: Accepted section spellings per canonical rule group.  The highlighter and
+#: the parser both read this table so they can never drift apart.
+RULE_SECTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "artist": ("artist", "artists", "künstler", "kuenstler"),
+    "artist_regex": ("artist regex", "artist-regex", "regex",
+                     "künstler regex", "kuenstler regex",
+                     "künstler-regex", "kuenstler-regex"),
+    "genre": ("genre", "genres"),
+    "protected": ("protected", "geschützt", "geschuetzt"),
+}
+SECTION_NAMES = {
+    alias: group
+    for group, aliases in RULE_SECTION_ALIASES.items()
+    for alias in aliases
+}
 
 
-def rules_template() -> str:
+def default_rules_text(lang: str | None = None) -> str:
+    """The shipped default rules as active INI entries."""
+    return (DEFAULT_RULES_MARKER + "\n"
+            + i18n.t_in(lang or i18n.get_language(), "rules.defaults.body").strip())
+
+
+def rules_template(lang: str | None = None) -> str:
     """Template for my_rules.ini (GUI button and ``rules --template``)."""
-    return i18n.t("rules.template.header") + "\n\n" + builtin_rules_text() + "\n"
+    return (i18n.t_in(lang or i18n.get_language(), "rules.template.header").rstrip()
+            + "\n\n" + default_rules_text(lang) + "\n")
+
+
+def _with_default_rules(content: str, lang: str | None = None) -> tuple[str, bool]:
+    """Add the default rules to a file that predates them.
+
+    The defaults go first so that an existing rule with the same key keeps its
+    own value.  The marker in the default block prevents a second insertion.
+    """
+    if DEFAULT_RULES_MARKER in content:
+        return content, False
+    return default_rules_text(lang) + "\n\n" + content.lstrip("\n"), True
 
 
 def rules_summary() -> str:
@@ -112,8 +81,6 @@ def rules_status() -> dict:
         "regex": len(custom.regex),
         "genre": len(custom.genres),
         "protected": len(custom.protected),
-        "builtin_artists": len(ARTIST_FIXES),
-        "builtin_genres": len(GENRE_ALIASES),
         "custom_total": (len(custom.artists) + len(custom.regex)
                          + len(custom.genres) + len(custom.protected)),
     }
@@ -151,66 +118,155 @@ def _set_custom_rules(rules: CustomRules) -> None:
         _CUSTOM = rules
 
 
+#: Characters that turn the preceding atom into a repetition.
+_QUANTIFIER_CHARS = frozenset("*+?{")
+
+#: Group prefixes that only change how a group is matched, not what it is.
+_GROUP_PREFIXES = ("?:", "?=", "?!", "?<=", "?<!", "?P<", "?>", "?P=")
+
+#: Escapes that stand for a character class instead of a literal character.
+_CLASS_ESCAPES = frozenset("dDwWsSbBAZz0123456789")
+
+
+def _parse_regex(pattern: str) -> list[list[tuple]]:
+    """Split a pattern into ``(kind, value)`` nodes; raises ``ValueError``.
+
+    The pattern is tokenised here instead of through ``re``'s private parse
+    tree, so the safety check keeps working when CPython reshuffles
+    ``re._parser``.
+    """
+    pos = 0
+    length = len(pattern)
+
+    def parse_atom() -> tuple:
+        nonlocal pos
+        char = pattern[pos]
+        if char == "\\":
+            if pos + 1 >= length:
+                raise ValueError("trailing backslash")
+            escaped = pattern[pos + 1]
+            pos += 2
+            literal = "" if escaped in _CLASS_ESCAPES else escaped
+            return ("atom", literal)
+        if char == "[":
+            pos += 1
+            if pos < length and pattern[pos] == "^":
+                pos += 1
+            if pos < length and pattern[pos] == "]":
+                pos += 1
+            while pos < length and pattern[pos] != "]":
+                pos += 2 if pattern[pos] == "\\" else 1
+            if pos >= length:
+                raise ValueError("unterminated character class")
+            pos += 1
+            return ("atom", "")
+        if char == "(":
+            pos += 1
+            for prefix in _GROUP_PREFIXES:
+                if pattern.startswith(prefix, pos):
+                    pos += len(prefix)
+                    if prefix == "?P<":
+                        end = pattern.find(">", pos)
+                        if end < 0:
+                            raise ValueError("unterminated group name")
+                        pos = end + 1
+                    break
+            alternatives = parse_alternatives(")")
+            if pos >= length:
+                raise ValueError("unterminated group")
+            pos += 1
+            return ("group", alternatives)
+        pos += 1
+        return ("atom", char)
+
+    def parse_quantifier(atom: tuple) -> tuple:
+        nonlocal pos
+        if pos >= length or pattern[pos] not in _QUANTIFIER_CHARS:
+            return atom
+        if pattern[pos] == "{":
+            end = pattern.find("}", pos)
+            if end < 0 or not re.fullmatch(r"\d*(,\d*)?", pattern[pos + 1:end]):
+                return atom
+            pos = end + 1
+        else:
+            pos += 1
+        if pos < length and pattern[pos] in "?+":
+            pos += 1
+        return ("repeat", atom)
+
+    def parse_alternatives(stop: str) -> list[list[tuple]]:
+        nonlocal pos
+        alternatives: list[list[tuple]] = [[]]
+        while pos < length and pattern[pos] not in stop:
+            if pattern[pos] == "|":
+                pos += 1
+                alternatives.append([])
+                continue
+            alternatives[-1].append(parse_quantifier(parse_atom()))
+        return alternatives
+
+    alternatives = parse_alternatives("")
+    if pos < length:
+        raise ValueError("unbalanced pattern")
+    return alternatives
+
+
+def _contains_repeat(node: tuple) -> bool:
+    """True when the node repeats anywhere inside itself."""
+    if node[0] == "repeat":
+        return True
+    if node[0] == "group":
+        return any(_contains_repeat(child) for sequence in node[1] for child in sequence)
+    return False
+
+
+def _literal_prefix(sequence: list[tuple]) -> str:
+    """Literal text a sequence starts with; empty when it starts with a class."""
+    text = []
+    for node in sequence:
+        if node[0] != "atom" or not node[1]:
+            break
+        text.append(node[1])
+    return "".join(text)
+
+
+def _overlapping(node: tuple) -> bool:
+    """True when a group's alternatives share a literal prefix."""
+    if node[0] != "group":
+        return False
+    prefixes = [_literal_prefix(sequence) for sequence in node[1]]
+    for index, first in enumerate(prefixes):
+        for second in prefixes[index + 1:]:
+            if not first or not second:
+                continue
+            if first.startswith(second) or second.startswith(first):
+                return True
+    return False
+
+
+def _risky(alternatives: list[list[tuple]]) -> bool:
+    for sequence in alternatives:
+        for node in sequence:
+            if node[0] == "repeat" and (_contains_repeat(node[1])
+                                        or _overlapping(node[1])):
+                return True
+            if node[0] == "group" and _risky(node[1]):
+                return True
+    return False
+
+
 def _regex_risk(pattern: str) -> bool:
-    """Reject the classic catastrophic-backtracking shapes."""
+    """Reject the classic catastrophic-backtracking shapes.
+
+    Rejected are a quantifier around something that already repeats
+    (``(a+)+``) and a quantifier around alternatives that share a prefix
+    (``(a|ab)+``).  A plain alternation such as ``(feat\\.|ft\\.)+`` is
+    unambiguous and stays allowed.
+    """
     try:
-        constants = importlib.import_module("re._constants")
-        parser = importlib.import_module("re._parser")
-        tree = parser.parse(pattern, 0)
-    except (ImportError, re.error):
+        return _risky(_parse_regex(pattern))
+    except ValueError:
         return False
-
-    repeats = {getattr(constants, "MAX_REPEAT", None),
-               getattr(constants, "MIN_REPEAT", None)}
-    possessive = getattr(constants, "POSSESSIVE_REPEAT", None)
-    if possessive is not None:
-        repeats.add(possessive)
-    repeats.discard(None)
-    branch_op = getattr(constants, "BRANCH", None)
-    subpattern_op = getattr(constants, "SUBPATTERN", None)
-    groupref_op = getattr(constants, "GROUPREF_EXISTS", None)
-    assert_ops = (getattr(constants, "ASSERT", None),
-                  getattr(constants, "ASSERT_NOT", None))
-
-    def walk(items, inside_repeat: bool) -> bool:
-        for op, argument in items:
-            if op in repeats:
-                body = argument[2]
-                if inside_repeat or any(child_op is branch_op
-                                        for child_op, _ in body):
-                    return True
-                if walk(body, True):
-                    return True
-            elif op is subpattern_op:
-                if walk(argument[3], inside_repeat):
-                    return True
-            elif op is branch_op:
-                if inside_repeat:
-                    return True
-                for branch in argument[1]:
-                    if walk(branch, inside_repeat):
-                        return True
-            elif op is groupref_op:
-                if walk(argument[2], inside_repeat) or walk(argument[3], inside_repeat):
-                    return True
-            elif op in assert_ops:
-                if walk(argument[1], inside_repeat):
-                    return True
-        return False
-
-    return walk(tree, False)
-
-
-_INI_BLOCK = re.compile(r"```[ \t]*ini[ \t]*\r?\n(.*?)(?:```|\Z)",
-                        re.DOTALL | re.IGNORECASE)
-
-
-def extract_ini_block(text: str) -> str:
-    """The INI part of an LLM answer: the first ```ini block, else the whole text."""
-    match = _INI_BLOCK.search(text or "")
-    if match:
-        return match.group(1).strip("\r\n")
-    return (text or "").strip("\r\n")
 
 
 def _artist_key_pattern(key: str) -> re.Pattern:
@@ -260,13 +316,14 @@ def parse_custom_rules(text: str,
         warnings.append(i18n.t("rules.warn.invalid", file=file_name, error=error))
         return CustomRules(artists, artist_regex, genres, protected_rules), warnings
 
-    def section(*names: str) -> configparser.SectionProxy | None:
+    def section(group: str) -> configparser.SectionProxy | None:
+        aliases = RULE_SECTION_ALIASES[group]
         for present in parser.sections():
-            if present.strip().lower() in names:
+            if present.strip().lower() in aliases:
                 return parser[present]
         return None
 
-    simple = section("artist", "artists", "künstler", "kuenstler")
+    simple = section("artist")
     if simple is not None:
         for old, new in simple.items():
             old = old.strip()
@@ -280,8 +337,7 @@ def parse_custom_rules(text: str,
             artist_keys.append(old)
             artists.append((_artist_key_pattern(old), new))
 
-    regex = section("artist regex", "artist-regex", "regex", "künstler regex",
-                    "kuenstler regex", "künstler-regex", "kuenstler-regex")
+    regex = section("artist_regex")
     if regex is not None:
         for pattern, new in regex.items():
             pattern = pattern.strip()
@@ -304,7 +360,7 @@ def parse_custom_rules(text: str,
                 continue
             artist_regex.append((checker, new))
 
-    genre = section("genre", "genres")
+    genre = section("genre")
     if genre is not None:
         for old, new in genre.items():
             old = old.strip().lower()
@@ -315,7 +371,7 @@ def parse_custom_rules(text: str,
                 continue
             genres[old] = new
 
-    protected = section("protected", "geschützt", "geschuetzt")
+    protected = section("protected")
     if protected is not None:
         for word, wanted in protected.items():
             word = word.strip()
@@ -334,22 +390,50 @@ def parse_custom_rules(text: str,
     return CustomRules(artists, artist_regex, genres, protected_rules), warnings
 
 
-def load_custom_rules(path: Path | None = None) -> list[str]:
-    """Read the custom rules file and swap in the new rule set."""
-    file = Path(path) if path is not None else config.current_paths().rules_file
-    if not file.is_file():
-        _set_custom_rules(_EMPTY_RULES)
-        return []
+def active_rules_text(path: Path | None = None, lang: str | None = None) -> str:
+    """The active rules as INI text, for the export prompt.
 
+    Every rule lives in the user's file - there are no hidden built-in rules.
+    A missing file yields the shipped defaults, because the next load creates
+    the file with them.  An unreadable file yields an empty string.
+    """
+    file = Path(path) if path is not None else config.current_paths().rules_file
     try:
         content = file.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return default_rules_text(lang)
+    except (OSError, UnicodeDecodeError):
+        return ""
+    content, _migrated = _with_default_rules(content, lang)
+    return content.strip()
+
+
+def load_custom_rules(path: Path | None = None) -> list[str]:
+    """Read the rules file, adding the defaults on first use, and load it."""
+    file = Path(path) if path is not None else config.current_paths().rules_file
+    warnings: list[str] = []
+    try:
+        content = file.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        content = rules_template()
+        try:
+            atomic_write_text(file, content)
+        except OSError as error:
+            warnings.append(i18n.t("rules.warn.write", file=file.name, error=error))
     except (OSError, UnicodeDecodeError) as error:
         _set_custom_rules(_EMPTY_RULES)
         return [i18n.t("rules.warn.read", file=file.name, error=error)]
 
-    parsed, warnings = parse_custom_rules(content, file.name)
+    content, migrated = _with_default_rules(content)
+    if migrated:
+        try:
+            atomic_write_text(file, content)
+        except OSError as error:
+            warnings.append(i18n.t("rules.warn.write", file=file.name, error=error))
+
+    parsed, parse_warnings = parse_custom_rules(content, file.name)
     _set_custom_rules(parsed)
-    return warnings
+    return warnings + parse_warnings
 
 
 def _mask_protected(text: str,
@@ -428,9 +512,6 @@ def clean_artist(value: str, custom: CustomRules | None = None) -> str:
     if not re.match(r"^[A-Za-z0-9\u3040-\u30FF]{1,3}(·|・)[A-Za-z0-9\u3040-\u30FF]", new):
         new = new.replace("\u30FB", "; ")
 
-    for pattern, replacement in _ARTIST_FIXES_COMPILED:
-        new = pattern.sub(lambda _m, e=replacement: e, new)
-
     for pattern, replacement in custom.artists:
         new = pattern.sub(lambda _m, e=replacement: e, new)
     if len(new) <= MAX_CUSTOM_REGEX_INPUT:
@@ -445,9 +526,12 @@ def clean_artist(value: str, custom: CustomRules | None = None) -> str:
 
     if ";" in new:
         parts: list[str] = []
+        seen: set[str] = set()
         for part in new.split(";"):
             part = part.strip()
-            if part and part not in parts:
+            key = part.casefold()
+            if part and key not in seen:
+                seen.add(key)
                 parts.append(part)
         new = "; ".join(parts)
 
@@ -457,10 +541,6 @@ def clean_artist(value: str, custom: CustomRules | None = None) -> str:
     new = re.sub(r"\s*;\s*", "; ", new)
     new = re.sub(r"  +", " ", new)
     new = new.strip()
-
-    # Correct a known artist-name split; also listed in --builtin.
-    if new == "Orchestr; a; Plays":
-        new = "Orchestra Plays"
 
     return new
 
@@ -474,6 +554,7 @@ def clean_genre(value: str, custom: CustomRules | None = None) -> str:
     custom = custom or _custom_rules()
 
     parts: list[str] = []
+    seen: set[str] = set()
     for part in re.split(r"[;,，、|]\s*", new):
         part = part.strip()
         if not part:
@@ -483,9 +564,9 @@ def clean_genre(value: str, custom: CustomRules | None = None) -> str:
             part = custom.genres[key]
             if not part:
                 continue
-        else:
-            part = GENRE_ALIASES.get(key, part)
-        if part not in parts:
+        folded = part.casefold()
+        if folded not in seen:
+            seen.add(folded)
             parts.append(part)
 
     return "; ".join(parts)

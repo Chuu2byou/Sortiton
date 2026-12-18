@@ -12,7 +12,7 @@ from pathlib import Path
 from . import config, i18n, output, redact
 from .config import (JOURNAL_KEEP, JOURNAL_SUFFIX, LATEST_JOURNAL_NAME,
                      LOG_PREFIX, OFF_VALUES)
-from .files import open_new
+from .files import content_digest, open_new
 
 SCHEMA = 1
 
@@ -142,11 +142,36 @@ def record_tags(path: Path, before: dict, after: dict) -> None:
 
 
 def record_move(op: str, source: Path, target: Path, mode: str = "") -> None:
-    """Remember a move (``op`` is "rename"/"sort"/"copy"/"dedupe")."""
+    """Remember a move (``op`` is "rename"/"sort"/"copy"/"dedupe").
+
+    The state of the file at ``target`` is stored as well: an undo may only
+    move it back while it is still the very file this run placed there.
+    """
     data: dict[str, object] = {"source": str(source), "target": str(target)}
     if mode:
         data["mode"] = mode
+    state = file_state(target)
+    if state:
+        data["state"] = state
     record(op, **data)
+
+
+def file_state(path: Path) -> dict[str, object]:
+    """Size, mtime and content digest of ``path``; empty when unreadable.
+
+    The digest is what makes the check sound: a replaced file with the same
+    size and a preserved timestamp is still detected.
+    """
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return {}
+    state: dict[str, object] = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+    try:
+        state["sha256"] = content_digest(Path(path))
+    except OSError:
+        pass
+    return state
 
 
 def record_failure(op: str, error: object, **data: object) -> None:
@@ -236,11 +261,32 @@ def find_journals(limit: int | None = JOURNAL_KEEP) -> list[Path]:
     return files if limit is None else files[:limit]
 
 
+def has_undoable_events(path: Path) -> bool:
+    """True when the journal records at least one step an undo can perform."""
+    for event in read_journal(path):
+        op = str(event.get("op") or "")
+        if op not in UNDOABLE:
+            continue
+        if str(event.get("status") or "ok") == "error":
+            continue
+        if op == "tags" and not event.get("before"):
+            continue
+        return True
+    return False
+
+
 def latest_journal() -> Path | None:
-    """The newest journal of an **earlier** run."""
+    """The newest journal of an **earlier** run with undoable operations.
+
+    A run that changed nothing (for example a sort that only skipped identical
+    files) still writes a journal; it must not hide the last run that really
+    did something.
+    """
     current = latest_path()
     for path in find_journals(limit=None):
-        if current is None or path != current:
+        if current is not None and path == current:
+            continue
+        if has_undoable_events(path):
             return path
     return None
 

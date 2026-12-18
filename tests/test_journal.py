@@ -8,10 +8,9 @@ import threading
 import time
 import unittest.mock as mock
 
-import pytest
-
 from _support import (
     Path,
+    SimpleNamespace,
     _FrozenClock,
     _make_flac,
     _open_journal,
@@ -90,12 +89,13 @@ def test_journal() -> None:
               journal.summarize([{"op": "rmfile"}]) == {"rmfile": 1})
 
         # A run must never be offered its own journal as "the last one to undo".
-        older = journal.open_for(config.LOG_DIR / "sortiton_2026-01-01_02-00-00.log")
+        older = journal.open_for(config.current_paths().log_dir / "sortiton_2026-01-01_02-00-00.log")
         journal.record_move("rename", target, work / "c.mp3")
         journal.close()
-        newer = journal.open_for(config.LOG_DIR / "sortiton_2026-01-01_03-00-00.log")
+        newer = journal.open_for(config.current_paths().log_dir / "sortiton_2026-01-01_03-00-00.log")
         check("the journal of the running run is skipped",
               journal.latest_journal() == older, str(journal.latest_journal()))
+        journal.record_move("rename", target, work / "d.mp3")
         journal.close()
         check("afterwards the newest journal is the last run",
               journal.latest_journal() == newer, str(journal.latest_journal()))
@@ -125,7 +125,6 @@ def test_logs() -> None:
           "second run" in second_text and "first run" not in second_text)
 
 
-@pytest.mark.external
 def test_restore() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -376,9 +375,9 @@ def test_restore() -> None:
 
 def test_journals_in_the_same_second_are_ordered() -> None:
     """The " (2)" journal from the same second is newer than the base journal."""
-    config.LOG_DIR.mkdir(parents=True, exist_ok=True)
-    base = config.LOG_DIR / "sortiton_2026-01-01_00-00-00.jsonl"
-    later = config.LOG_DIR / "sortiton_2026-01-01_00-00-00 (2).jsonl"
+    config.current_paths().log_dir.mkdir(parents=True, exist_ok=True)
+    base = config.current_paths().log_dir / "sortiton_2026-01-01_00-00-00.jsonl"
+    later = config.current_paths().log_dir / "sortiton_2026-01-01_00-00-00 (2).jsonl"
     base.write_text("{}\n", encoding="utf-8")
     later.write_text("{}\n", encoding="utf-8")
     os.utime(base, ns=(1_000_000_000, 1_000_000_000))
@@ -457,7 +456,7 @@ def test_log_prune_uses_the_real_timestamp() -> None:
         os.utime(base, ns=(1_000_000_000, 1_000_000_000))
         os.utime(later, ns=(2_000_000_000, 2_000_000_000))
 
-        with mock.patch.object(output, "LOG_DIR", logs):
+        with mock.patch.object(output, "_log_dir", lambda: logs):
             output._prune_old_logs(keep=1)
 
         check("the older log was removed", not base.exists())
@@ -514,3 +513,133 @@ def test_undo_keeps_a_modified_copy() -> None:
         outcome = tasks._undo_step({"op": "copy", "target": copy, "original": original})
         check("the modified copy is skipped", outcome == "skipped", outcome)
         check("the modified copy is kept", copy.exists())
+
+
+def test_restore_copy_mode_undoes_tags_before_deleting_clean_copy() -> None:
+    """Cleaning a copied FLAC and undoing both steps keeps the original only."""
+    from sortiton import tasks
+
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        source = work / "src"
+        target = work / "dst"
+        source.mkdir()
+        original = source / "old_name.flac"
+        if not _make_flac(original):
+            skip("copy-mode restore", "ffmpeg could not build a FLAC")
+            return
+        write_tags(original, {"artist": "Old,Artist", "title": "Song",
+                              "album": "Album"})
+        jrn = _open_journal(work, 9)
+        args = SimpleNamespace(source=str(source), target=str(target),
+                               pattern="%artist% - %title%", move=False,
+                               apply=True, backup=False)
+        rc = tasks.cmd_all(args)
+        journal.close()
+        copies = list(target.rglob("*.flac"))
+        check("copy-mode all succeeds", rc == 0, str(rc))
+        check("the cleaned copy exists", len(copies) == 1, str(copies))
+
+        rc = cmd_restore(_restore_args(jrn, apply=True))
+        stats = current_stats("restore")
+        check("restore succeeds", rc == 0, str(rc))
+        check("the cleaned copy is deleted", not copies[0].exists(), str(copies[0]))
+        check("the original stays untouched", original.is_file())
+        check("nothing was skipped or failed",
+              stats.get("skipped") == 0 and stats.get("errors") == 0, str(stats))
+
+
+def test_undo_keeps_a_modified_same_size_wav_copy(tmp_path) -> None:
+    """Different audio with equal size and metadata is not proven equal."""
+    import subprocess
+
+    from sortiton import tasks
+
+    original = tmp_path / "original.wav"
+    copy = tmp_path / "copy.wav"
+    try:
+        built = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+             "sine=frequency=440:duration=0.2", "-ar", "8000", "-ac", "1",
+             str(original)],
+            capture_output=True, check=False)
+    except OSError:
+        skip("wav undo", "ffmpeg is missing")
+        return
+    if built.returncode != 0 or not original.is_file():
+        skip("wav undo", "ffmpeg could not build a WAV")
+        return
+    shutil.copy2(original, copy)
+    check("the copies start identical", original.read_bytes() == copy.read_bytes())
+    # Replace the copy with different audio of the same size and no tags.
+    copy.unlink()
+    altered = subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+         "sine=frequency=880:duration=0.2", "-ar", "8000", "-ac", "1",
+         str(copy)],
+        capture_output=True, check=False)
+    if altered.returncode != 0 or not copy.is_file():
+        skip("wav undo", "ffmpeg could not build the altered WAV")
+        return
+    check("the regression setup has equal sizes",
+          original.stat().st_size == copy.stat().st_size)
+
+    outcome = tasks._undo_step({"op": "copy", "target": copy, "original": original})
+    check("the altered copy is a conflict", outcome == "skipped", outcome)
+    check("the altered copy is not deleted", copy.is_file())
+
+
+def test_default_restore_picks_newest_journal_with_undoable_events(tmp_path) -> None:
+    """An empty run after a real run must not hide the real run from undo."""
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    work = tmp_path
+    source = work / "original.mp3"
+    copy = work / "copy.mp3"
+    source.write_bytes(b"audio")
+    shutil.copy2(source, copy)
+    paths = config.current_paths()
+    from dataclasses import replace
+    with config.use_paths(replace(paths, log_dir=log_dir)):
+        older_log = log_dir / "sortiton_2026-01-01_00-00-00.log"
+        older_log.write_text("", encoding="utf-8")
+        older = journal.open_for(older_log)
+        journal.record_move("copy", source, copy, mode="copy")
+        journal.close()
+        newer_log = log_dir / "sortiton_2026-01-01_00-00-01.log"
+        newer_log.write_text("", encoding="utf-8")
+        newer = journal.open_for(newer_log)
+        journal.close()
+        os.utime(older, ns=(1_000_000_000, 1_000_000_000))
+        os.utime(newer, ns=(2_000_000_000, 2_000_000_000))
+
+        check("the empty newer journal is ignored",
+              journal.latest_journal() == older, str(journal.latest_journal()))
+        rc = cmd_restore(_restore_args(None, apply=True))
+        check("the restore works", rc == 0, str(rc))
+        check("the real change was undone", not copy.exists())
+        check("the source is kept", source.read_bytes() == b"audio")
+
+
+def test_undo_move_refuses_a_replaced_target(tmp_path) -> None:
+    """A different file at the target path is never moved back to the source."""
+    work = tmp_path
+    old = work / "old.mp3"
+    target = work / "new.mp3"
+    old.write_bytes(b"original-audio")
+    shutil.move(str(old), str(target))
+    jrn = _open_journal(work, 20)
+    journal.record_move("sort", old, target, mode="move")
+    journal.close()
+
+    recorded_mtime = target.stat().st_mtime_ns
+    target.write_bytes(b"foreign-audio!")
+    os.utime(target, ns=(recorded_mtime, recorded_mtime))
+
+    rc = cmd_restore(_restore_args(jrn, apply=True))
+    check("the restore finishes", rc == 0, str(rc))
+    check("the replaced target is not moved", target.read_bytes() == b"foreign-audio!")
+    check("the old source stays empty", not old.exists())
+    check("the conflict is counted as skipped",
+          current_stats("restore").get("skipped") == 1,
+          str(current_stats("restore")))

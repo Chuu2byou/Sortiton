@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -74,6 +75,44 @@ def test_export_public_api() -> None:
     check("ms.progress is public", hasattr(ms, "progress") and "progress" in ms.__all__)
 
 
+def test_export_prompt_contract() -> None:
+    """The prompt teaches a format that Sortiton can read back.
+
+    The example block must be a real INI block (a bare fence is accepted too),
+    it must contain at least one rule per section, and the active rules must be
+    embedded so the LLM does not repeat them.
+    """
+    from sortiton import rules
+    from sortiton.features.export import report
+
+    for lang in ("en", "de"):
+        text = report.prompt_text(lang, 41, 3, "[Artist]\nWrong = Right")
+        check(f"prompt {lang} embeds the active rules",
+              "[Artist]\nWrong = Right" in text, text[:200])
+        check(f"prompt {lang} names the jsonl file", "alle_tags.jsonl" in text)
+        check(f"prompt {lang} explains the truncation", "more" in text or "weitere" in text)
+        check(f"prompt {lang} explains the exact CSV match",
+              "exactly" in text or "exakt" in text)
+        check(f"prompt {lang} explains the substring trap",
+              "anywhere" in text or "überall" in text)
+        check(f"prompt {lang} names the fixes command", "sortiton fixes" in text)
+
+        # The example block itself must parse into real rules. The prompt has
+        # two ini blocks (active rules first, then the format example).
+        blocks = re.findall(r"```ini\r?\n(.*?)(?:```|\Z)", text, re.DOTALL)
+        example = next((b for b in blocks if "[Artist Regex]" in b), "")
+        check(f"prompt {lang} has a format example", bool(example), str(blocks))
+        parsed, warnings = rules.parse_custom_rules(example, "my_rules.ini")
+        check(f"prompt {lang} example parses without warnings", not warnings, str(warnings))
+        check(f"prompt {lang} example has an artist rule", bool(parsed.artists))
+        check(f"prompt {lang} example has a regex rule", bool(parsed.regex))
+        check(f"prompt {lang} example has a genre rule", bool(parsed.genres))
+        check(f"prompt {lang} example has a protected name", bool(parsed.protected))
+
+    empty = report.prompt_text("en", 1, 1, "")
+    check("prompt without rules says so", "no custom rules" in empty, empty[:200])
+
+
 def test_export_fixture() -> None:
     fixture = BASE / "tests" / "fixtures" / "export_library"
     script = BASE / "tools" / "make_export_fixture.py"
@@ -137,6 +176,7 @@ def test_export_golden() -> None:
     """
     import unittest.mock as mock
 
+    from sortiton import config as cfg, rules
     from sortiton.features.export import cmd_export
 
     helper = _load_export_helper()
@@ -150,6 +190,10 @@ def test_export_golden() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+
+        # Keep the active-rules block independent of tests that ran before.
+        cfg.current_paths().rules_file.write_text(rules.default_rules_text("de"),
+                                                  encoding="utf-8")
 
         out = work / "base"
         with mock.patch.object(output, "message"):
@@ -189,6 +233,7 @@ def test_export_golden_en() -> None:
     """
     import unittest.mock as mock
 
+    from sortiton import config as cfg, rules
     from sortiton.features.export import cmd_export
 
     helper = _load_export_helper()
@@ -205,6 +250,8 @@ def test_export_golden_en() -> None:
         return
 
     with tempfile.TemporaryDirectory() as tmp:
+        cfg.current_paths().rules_file.write_text(rules.default_rules_text("en"),
+                                                  encoding="utf-8")
         out = Path(tmp) / "en"
         with mock.patch.object(output, "message"):
             rc = cmd_export(_export_args(fixture, out, chunk_chars=1500, examples=5,
@@ -411,6 +458,7 @@ def test_export_cache_migration() -> None:
     import hashlib
     import json
     import unittest.mock as mock
+    from dataclasses import replace
 
     from sortiton import config as cfg
     from sortiton.features.export import fingerprint
@@ -444,8 +492,9 @@ def test_export_cache_migration() -> None:
             calls.append(str(path))
             return [9, 9, 9], ""
 
-        with mock.patch.object(cfg, "CACHE_DIR", new_dir), \
-                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(fake_xdg)}), \
+        paths = replace(cfg.current_paths(), cache_dir=new_dir,
+                        legacy_cache_dir=fake_xdg / "musik_export")
+        with cfg.use_paths(paths), \
                 mock.patch.object(fingerprint, "run_fpcalc", fake_fpcalc):
             fps = fingerprint.compute_fingerprints(recs, root, 3, 1, work)
 
@@ -525,7 +574,6 @@ def test_cancel() -> None:
         check("the partial output folder is kept", outdir.is_dir())
 
 
-@pytest.mark.external
 @pytest.mark.slow
 def test_export_write_error_is_a_clean_failure() -> None:
     """A write error reports a message and returns code 2, not a traceback."""
@@ -555,7 +603,6 @@ def test_export_write_error_is_a_clean_failure() -> None:
               not (out / "01_zusammenfassung.md").exists())
 
 
-@pytest.mark.external
 @pytest.mark.slow
 def test_export_never_overwrites_a_foreign_report() -> None:
     """Preserve a user-owned ``01_zusammenfassung.md`` in the target folder.
@@ -590,7 +637,6 @@ def test_export_never_overwrites_a_foreign_report() -> None:
               str(sorted(p.name for p in out.iterdir())))
 
 
-@pytest.mark.external
 @pytest.mark.slow
 def test_export_keeps_foreign_files_when_source_is_output() -> None:
     """Reject source = output without changing foreign files."""
@@ -615,7 +661,6 @@ def test_export_keeps_foreign_files_when_source_is_output() -> None:
         check("no provenance manifest is created", not (music / MANIFEST).exists())
 
 
-@pytest.mark.external
 @pytest.mark.slow
 def test_export_replaces_only_manifest_files() -> None:
     """Replace files from an earlier run while preserving foreign files.
@@ -669,7 +714,6 @@ def test_export_replaces_only_manifest_files() -> None:
         check("foreign files survive the second run", _unchanged(out, personal))
 
 
-@pytest.mark.external
 @pytest.mark.slow
 def test_export_without_manifest_deletes_nothing() -> None:
     """A missing manifest is not permission to delete files.
@@ -713,6 +757,55 @@ def test_export_without_manifest_deletes_nothing() -> None:
                   _unchanged(out, files))
 
 
+def test_export_manifest_is_atomic_and_reports_commit() -> None:
+    """A failed manifest write keeps the old manifest; old reports survive until commit."""
+    import unittest.mock as mock
+
+    from sortiton.features import export as export_feature
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        old_report = out / "01_zusammenfassung.md"
+        old_report.write_text("alt\n", encoding="utf-8")
+        stale = out / "tracks_part99.tsv"
+        stale.write_text("stale\n", encoding="utf-8")
+        manifest = out / export_feature.MANIFEST_NAME
+        manifest.write_text(json.dumps({
+            "version": 1, "files": ["01_zusammenfassung.md", "tracks_part99.tsv"],
+        }), encoding="utf-8")
+
+        with mock.patch("sortiton.fileops.os.replace", side_effect=OSError("kaputt")):
+            export_feature._write_manifest(out, ["x.txt"])
+        check("a failed write keeps the old manifest",
+              json.loads(manifest.read_text(encoding="utf-8"))["files"]
+              == ["01_zusammenfassung.md", "tracks_part99.tsv"],
+              manifest.read_text(encoding="utf-8"))
+        check("no temporary manifest file is left behind",
+              sorted(path.name for path in out.iterdir())
+              == [".sortiton-export.json", "01_zusammenfassung.md",
+                  "tracks_part99.tsv"],
+              str(sorted(path.name for path in out.iterdir())))
+
+        writer = export_feature._Output(out)
+        writer.write("01_zusammenfassung.md", "neu\n")
+        writer.write("tracks_part01.tsv", "neu\n")
+        check("the old report stays until commit",
+              old_report.read_text(encoding="utf-8") == "alt\n")
+        check("stale reports survive until commit", stale.is_file())
+        during = json.loads(manifest.read_text(encoding="utf-8"))["files"]
+        check("the manifest is untouched while staging",
+              during == ["01_zusammenfassung.md", "tracks_part99.tsv"], str(during))
+        writer.commit()
+        check("commit replaces the owned report atomically",
+              old_report.read_text(encoding="utf-8") == "neu\n")
+        check("commit removes superseded reports", not stale.exists())
+        check("commit writes the final manifest in claim order",
+              json.loads(manifest.read_text(encoding="utf-8"))["files"]
+              == ["01_zusammenfassung.md", "tracks_part01.tsv"])
+        check("the staging folder is removed after commit",
+              not list(out.glob(".sortiton-stage-*")), str(list(out.iterdir())))
+
+
 def test_fingerprint_cache_rejects_invalid_entries() -> None:
     """Lists and invalid types in the cache must not crash export.
 
@@ -722,6 +815,7 @@ def test_fingerprint_cache_rejects_invalid_entries() -> None:
     """
     import hashlib
     import unittest.mock as mock
+    from dataclasses import replace
 
     from sortiton import config as cfg
     from sortiton.features.export import fingerprint
@@ -754,7 +848,8 @@ def test_fingerprint_cache_rejects_invalid_entries() -> None:
             calls.append(Path(path).name)
             return [1, 2, 3], ""
 
-        with mock.patch.object(cfg, "CACHE_DIR", cache_dir), \
+        paths = replace(cfg.current_paths(), cache_dir=cache_dir)
+        with cfg.use_paths(paths), \
                 mock.patch.object(fingerprint, "run_fpcalc", fake_fpcalc), \
                 mock.patch("sortiton.output.message"), \
                 mock.patch("sortiton.output.progress"):
@@ -787,3 +882,191 @@ def test_fingerprint_index_drops_common_values() -> None:
 
     check("the common values are gone", 7 not in index and 8 not in index, str(index))
     check("the rare value is kept", list(index.get(9, [])) == [2], str(index))
+
+
+def test_export_validates_finite_and_bounded_numbers(tmp_path) -> None:
+    """NaN/inf, invalid numbers, minima and the thread cap are rejected."""
+    import unittest.mock as mock
+
+    from sortiton.features import export
+    from sortiton.features.export import cmd_export
+
+    music = tmp_path / "music"
+    music.mkdir()
+    out = tmp_path / "out"
+    cases = [
+        {"fp_threshold": float("nan")},
+        {"fp_threshold": float("inf")},
+        {"fp_threshold": -0.1},
+        {"threads": 0},
+        {"threads": export.MAX_THREADS + 1},
+        {"chunk_chars": float("inf")},
+        {"examples": "not-a-number"},
+    ]
+    for overrides in cases:
+        messages: list[str] = []
+        with mock.patch.object(output, "message", side_effect=messages.append):
+            rc = cmd_export(_export_args(music, out, **overrides))
+        check(f"{overrides} is rejected", rc == 2, str(rc))
+        check(f"{overrides} prints an error", bool(messages), str(messages))
+    check("no output folder was created", not out.exists(), str(out))
+
+    messages = []
+    with mock.patch.object(output, "message", side_effect=messages.append):
+        rc = cmd_export(_export_args(music, out, threads=export.MAX_THREADS + 1))
+    check("the thread maximum is named", rc == 2
+          and any(str(export.MAX_THREADS) in text for text in messages),
+          str(messages))
+
+
+def test_export_rejects_blank_folder_without_using_cwd(tmp_path) -> None:
+    """A blank folder is an input error, never the current directory."""
+    import unittest.mock as mock
+
+    from sortiton.features import export
+    from sortiton.features.export import cmd_export
+
+    messages: list[str] = []
+    with mock.patch.object(export.external, "missing", return_value=[]), \
+            mock.patch.object(export, "canonical_path") as canonical, \
+            mock.patch.object(output, "message", side_effect=messages.append):
+        rc = cmd_export(SimpleNamespace(folder="   ",
+                                        output=str(tmp_path / "out")))
+    check("blank folder returns input error", rc == 2, str(rc))
+    check("canonical_path is not called", not canonical.called)
+    check("an error is printed", bool(messages), str(messages))
+
+
+@pytest.mark.slow
+def test_failed_followup_export_keeps_the_previous_report_complete() -> None:
+    """A write error in the second export leaves every old file untouched."""
+    import unittest.mock as mock
+
+    from sortiton.features.export import cmd_export, report
+
+    if not _reader_available():
+        pytest.skip("no tag reader available")
+    fixture = _library()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out"
+        with mock.patch("sortiton.output.message"):
+            first = cmd_export(_export_args(fixture, out, chunk_chars=1500,
+                                            examples=5, report_lang="en"))
+        check("the first export works", first == 0, str(first))
+        before = {path.name: path.read_bytes() for path in out.iterdir()
+                  if not path.name.startswith(".")}
+        manifest_before = (out / MANIFEST).read_bytes()
+
+        def broken(*_args, **_kwargs):
+            raise OSError("simulierter Schreibfehler")
+
+        with mock.patch.object(report, "write_chunks", broken), \
+                mock.patch("sortiton.output.message"):
+            second = cmd_export(_export_args(fixture, out, chunk_chars=1500,
+                                             examples=5, report_lang="de"))
+
+        check("the second export fails with 2", second == 2, str(second))
+        after = {path.name: path.read_bytes() for path in out.iterdir()
+                 if not path.name.startswith(".")}
+        check("the old report and prompt are byte-identical", after == before,
+              f"{sorted(after)} != {sorted(before)}")
+        check("the old manifest is untouched", (out / MANIFEST).read_bytes()
+              == manifest_before)
+        check("no staging folder is left behind",
+              not list(out.glob(".sortiton-stage-*")), str(list(out.iterdir())))
+
+
+@pytest.mark.slow
+def test_export_refuses_a_foreign_manifest_file() -> None:
+    """A foreign ``.sortiton-export.json`` is never replaced."""
+    import unittest.mock as mock
+
+    from sortiton.features.export import cmd_export
+
+    if not _reader_available():
+        pytest.skip("no tag reader available")
+    fixture = _library()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out"
+        out.mkdir()
+        foreign = out / MANIFEST
+        foreign.write_text("meine eigene Datei\n", encoding="utf-8")
+        with mock.patch("sortiton.output.message"):
+            rc = cmd_export(_export_args(fixture, out, chunk_chars=1500, examples=5))
+        check("the export treats it as a conflict", rc == 2, str(rc))
+        check("the foreign file is unchanged",
+              foreign.read_text(encoding="utf-8") == "meine eigene Datei\n")
+        check("no report was written",
+              sorted(path.name for path in out.iterdir()) == [MANIFEST],
+              str(sorted(path.name for path in out.iterdir())))
+
+
+def test_write_chunks_respects_limit_and_isolates_an_overlong_row() -> None:
+    """Large folders are split; header counts; one huge row gets its own chunk."""
+    from sortiton.features.export.report import TSV_HEAD, write_chunks
+
+    def record(path: str, title: str) -> dict:
+        return {"path": path, "artist": "Artist", "albumartist": "",
+                "album": "Album", "title": title, "track": "1", "disc": "",
+                "year": "2024", "genre": "Rock", "dur": 3, "kbps": 128,
+                "codec": "MP3", "cover": False}
+
+    recs = [record(f"One/Album/{index:02d} - Track.flac", f"Track {index}")
+            for index in range(1, 42)]
+    written: dict[str, str] = {}
+
+    def capture(name: str, text: str) -> str:
+        written[name] = text
+        return name
+
+    names = write_chunks(recs, capture, 1000)
+    check("the folder is split into several parts", len(names) > 1, str(names))
+    for name in names:
+        check(f"the part stays within the limit ({name})",
+              len(written[name]) <= 1000, str(len(written[name])))
+    rows = sum(len(written[name].splitlines()) - 1 for name in names)
+    check("every row is present", rows == 41, str(rows))
+    check("the header is in every part",
+          all(written[name].startswith("\t".join(TSV_HEAD)) for name in names))
+
+    huge = record("One/Album/huge.flac", "X" * 1200)
+    solo: dict[str, str] = {}
+    names = write_chunks([record("One/Album/a.flac", "A"), huge,
+                          record("One/Album/b.flac", "B")],
+                         lambda name, text: (solo.__setitem__(name, text), name)[1],
+                         1000)
+    overlong = [text for text in solo.values() if "X" * 1200 in text]
+    check("the overlong row is in exactly one chunk", len(overlong) == 1, str(solo))
+    check("its chunk contains only that row",
+          len(overlong[0].splitlines()) == 2, str(overlong[0].splitlines()))
+
+
+@pytest.mark.slow
+def test_export_prompt_names_only_the_generated_tsv_files() -> None:
+    """A foreign ``tracks_part01.tsv`` is preserved and never named in the prompt."""
+    import unittest.mock as mock
+
+    from sortiton.features.export import cmd_export
+
+    if not _reader_available():
+        pytest.skip("no tag reader available")
+    fixture = _library()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out"
+        out.mkdir()
+        foreign = out / "tracks_part01.tsv"
+        foreign.write_bytes(b"fremd\n")
+        with mock.patch("sortiton.output.message"):
+            rc = cmd_export(_export_args(fixture, out, chunk_chars=1500, examples=5))
+        check("the export works", rc == 0, str(rc))
+        check("the foreign TSV survives", foreign.read_bytes() == b"fremd\n")
+        prompt = (out / "00_prompt.md").read_text(encoding="utf-8")
+        generated = sorted(path.name for path in out.glob("tracks_part[0-9]*.tsv")
+                           if path.name != foreign.name)
+        check("the export generated TSVs", len(generated) >= 2, str(generated))
+        check("the prompt has no TSV wildcard",
+              "tracks_part*" not in prompt, prompt[:400])
+        for name in generated:
+            check(f"the prompt names {name}", f"`{name}`" in prompt, prompt[:400])
+        check("the prompt does not name the foreign file",
+              "`tracks_part01.tsv`" not in prompt, prompt[:400])

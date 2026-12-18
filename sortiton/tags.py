@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .cancel import NO_CANCEL, Cancelled
 from .config import MUTAGEN_AVAILABLE, READ_WORKERS
+from .output import submit_with_context
 
 TAG_FIELDS = ("artist", "album_artist", "album", "title", "genre",
               "track", "disc", "year")
@@ -97,9 +98,11 @@ def _mutagen_info(path: Path) -> TrackInfo | None:
     try:
         # pylint: disable=import-error,import-outside-toplevel
         import mutagen
+        from mutagen.aiff import AIFF
         from mutagen.asf import ASF
         from mutagen.id3 import ID3
         from mutagen.mp4 import MP4
+        from mutagen.wave import WAVE
 
         handle = mutagen.File(path, easy=False)
         if handle is None:
@@ -109,6 +112,10 @@ def _mutagen_info(path: Path) -> TrackInfo | None:
         _stream_info(info, handle)
         info.has_cover = _mutagen_cover(handle)
         tags = getattr(handle, "tags", None)
+        if isinstance(handle, (WAVE, AIFF)) and not isinstance(tags, ID3):
+            # RIFF/AIFF metadata may live in an INFO chunk mutagen does not
+            # expose; let ffprobe read that instead of reporting empty tags.
+            return None
         if isinstance(tags, ID3):
             _read_id3(info, tags)
         elif isinstance(handle, MP4):
@@ -204,7 +211,10 @@ def _mp4_pairs(value: str) -> list[tuple[int, int]]:
     if not text:
         return []
     number, _, total = text.partition("/")
-    return [(int(number), int(total or 0))]
+    try:
+        return [(int(number), int(total or 0))]
+    except ValueError as error:
+        raise ValueError(f"invalid MP4 track/disc value: {value!r}") from error
 
 
 def _read_asf(info: TrackInfo, tag) -> None:
@@ -261,8 +271,9 @@ def _ffprobe_info(path: Path) -> TrackInfo:
     try:
         result = subprocess.run(
             ["ffprobe", "-v", "quiet", "-print_format", "json",
-             "-show_format", "-show_streams", str(path)],
-            capture_output=True, text=True, timeout=120, check=False)
+             "-show_format", "-show_streams", "--", str(path)],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            timeout=120, check=False)
         data = json.loads(result.stdout or "{}")
     except Exception:  # noqa: BLE001
         data = {}
@@ -314,34 +325,39 @@ def _ffprobe_info(path: Path) -> TrackInfo:
 
 def probe_many(files: list[Path], report=None, cancel=None,
                unreadable: list[Path] | None = None) -> list[dict]:
-    """Read tags of many files in parallel."""
+    """Read tags of many files in parallel.
+
+    ``unreadable`` is filled in input order once the workers finish, so the
+    result does not depend on thread completion order.
+    """
     cancel = cancel or NO_CANCEL
     if not files:
         cancel.check()
         return []
 
     results: list[dict] = [dict(EMPTY_TAGS) for _ in files]
+    unreadable_flags = [False] * len(files)
     workers = min(READ_WORKERS, len(files))
 
-    def read(path: Path) -> dict:
+    def read(path: Path) -> tuple[dict, bool]:
         info = read_info(path)
-        if info.error and unreadable is not None:
-            unreadable.append(path)
-        return tag_values(info)
+        return tag_values(info), bool(info.error)
 
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures = {pool.submit(read, path): i for i, path in enumerate(files)}
+    futures = {submit_with_context(pool, read, path): i
+               for i, path in enumerate(files)}
     cancelled = False
     try:
         for done, future in enumerate(as_completed(futures), start=1):
             cancel.check()
             i = futures[future]
             try:
-                results[i] = future.result()
+                results[i], failed = future.result()
             except Exception:
                 results[i] = dict(EMPTY_TAGS)
-                if unreadable is not None:
-                    unreadable.append(files[i])
+                failed = True
+            if failed:
+                unreadable_flags[i] = True
             if report is not None:
                 report(done, files[i].name)
     except Cancelled:
@@ -351,7 +367,28 @@ def probe_many(files: list[Path], report=None, cancel=None,
         raise
     finally:
         pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
+    if unreadable is not None:
+        unreadable.extend(path for path, failed in zip(files, unreadable_flags)
+                          if failed)
     return results
+
+
+def _verify_written(path: Path, updates: dict) -> None:
+    """Read the written values back; a missing value is a failure, not success."""
+    info = read_info(path)
+    if info.error:
+        raise RuntimeError(f"tags could not be read back: {path.name}")
+    for key, value in updates.items():
+        if key not in TAG_FIELDS:
+            continue
+        expected = _split_tag_values(key, value)
+        actual = list(getattr(info, key))
+        if key in MULTI_VALUE_FIELDS:
+            actual = [part.strip() for item in actual
+                      for part in item.split(";") if part.strip()]
+        if actual != expected:
+            raise RuntimeError(
+                f"tag '{key}' could not be written: {path.name}")
 
 
 def write_tags(path: Path, updates: dict) -> bool:
@@ -361,11 +398,26 @@ def write_tags(path: Path, updates: dict) -> bool:
     including when no writing tool is installed. The return value therefore
     never hides a failure.
     """
+    path = Path(path)
+    wrote = False
     try:
-        return _write_mutagen(path, updates)
+        wrote = _write_mutagen(path, updates) is not False
     except Exception:  # noqa: BLE001 - mutagen may be missing or fail
-        pass
-    return _write_ffmpeg(path, updates)
+        wrote = False
+    if wrote:
+        _verify_written(path, updates)
+        return True
+    try:
+        wrote = _write_ffmpeg(path, updates) is not False
+    except RuntimeError:
+        raise
+    except Exception as error:  # noqa: BLE001 - normalize every writer failure
+        raise RuntimeError(
+            f"tags could not be written: {path.name}: {error}") from error
+    if wrote:
+        _verify_written(path, updates)
+        return True
+    raise RuntimeError(f"tags could not be written: {path.name}")
 
 
 def _write_mutagen(path: Path, updates: dict) -> bool:
@@ -392,33 +444,39 @@ def _write_mutagen(path: Path, updates: dict) -> bool:
             pass
 
 
+def _split_tag_values(key: str, value: str) -> list[str]:
+    """Split multiple values only for fields that are read the same way.
+
+    ``artist``/``album_artist``/``genre`` are joined with ``"; "`` when read.
+    ``title``/``album``/``year`` are single values, where a semicolon is part
+    of the text and must not create another frame.
+    """
+    if key not in MULTI_VALUE_FIELDS:
+        text = value.strip()
+        return [text] if text else []
+    return [part.strip() for part in value.split(";") if part.strip()]
+
+
 def _write_mutagen_inplace(path: Path, updates: dict) -> bool:
     # pylint: disable=import-error,import-outside-toplevel
     import mutagen
     import mutagen.id3 as id3_module
 
+    from mutagen.aiff import AIFF
     from mutagen.asf import ASF, ASFTags
     from mutagen.id3 import ID3
     from mutagen.mp4 import MP4
+    from mutagen.wave import WAVE
 
-    def values_of(key: str, value: str) -> list[str]:
-        """Split multiple values only for fields that are read the same way.
-
-        ``artist``/``album_artist``/``genre`` are joined with ``"; "`` when
-        read. ``title``/``album``/``year`` are single values, where a semicolon
-        is part of the text and must not create another frame.
-        """
-        if key not in MULTI_VALUE_FIELDS:
-            text = value.strip()
-            return [text] if text else []
-        return [part.strip() for part in value.split(";") if part.strip()]
+    values_of = _split_tag_values
 
     handle = mutagen.File(path, easy=False)
     if handle is None:
         raise RuntimeError(f"Unknown format: {path.name}")
 
     id3_tags = getattr(handle, "tags", None)
-    if isinstance(id3_tags, ID3) or path.suffix.lower() == ".mp3":
+    id3_format = isinstance(handle, (WAVE, AIFF)) or path.suffix.lower() == ".mp3"
+    if isinstance(id3_tags, ID3) or id3_format:
         id3 = id3_tags if isinstance(id3_tags, ID3) else None
         if id3 is None:
             try:
@@ -501,6 +559,11 @@ def _write_mutagen_inplace(path: Path, updates: dict) -> bool:
     return True
 
 
+#: Upper bound for one ffmpeg remux.  A stuck ffmpeg must not block a worker
+#: thread forever; the file is then reported as an error and the run continues.
+FFMPEG_TIMEOUT = 300.0
+
+
 def _write_ffmpeg(path: Path, updates: dict) -> bool:
     """Fallback without mutagen: remux with -c copy (no re-encoding)."""
     path = Path(path).resolve()
@@ -516,10 +579,15 @@ def _write_ffmpeg(path: Path, updates: dict) -> bool:
     command.append(str(temp))
     try:
         try:
-            subprocess.run(command, check=True, capture_output=True)
+            subprocess.run(command, check=True, capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=FFMPEG_TIMEOUT)
         except FileNotFoundError as error:
             raise RuntimeError(
                 f"ffmpeg is missing - cannot write {path.name}") from error
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                f"ffmpeg did not finish within {FFMPEG_TIMEOUT:.0f} s: "
+                f"{path.name}") from error
         except subprocess.CalledProcessError as error:
             stderr = error.stderr or b""
             if isinstance(stderr, bytes):

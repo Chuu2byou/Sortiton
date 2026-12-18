@@ -95,22 +95,22 @@ def test_console_progress() -> None:
 
 
 def test_cli_tags_and_rename_target() -> None:
-    """tags and rename accept an optional target directory and --move."""
+    """tags and rename accept an optional target directory."""
     from sortiton import cli
 
     parser = cli._build_parser()
-    args_tags = parser.parse_args(["tags", "/src", "/dst", "--move", "--apply"])
+    args_tags = parser.parse_args(["tags", "/src", "/dst", "--apply"])
     check("cli tags target parsed", args_tags.target == "/dst")
-    check("cli tags move parsed", args_tags.move is True)
+    check("cli tags has no move flag", not hasattr(args_tags, "move"))
 
     args_number = parser.parse_args(["tags", "/src", "--track-format", "padded"])
     check("cli tags track format parsed", args_number.track_format == "padded")
     args_all = parser.parse_args(["all", "/src", "/dst", "--track-format", "number"])
     check("cli all track format parsed", args_all.track_format == "number")
 
-    args_ren = parser.parse_args(["rename", "/src", "/dst", "--move", "--pattern", "%title%"])
+    args_ren = parser.parse_args(["rename", "/src", "/dst", "--pattern", "%title%"])
     check("cli rename target parsed", args_ren.target == "/dst")
-    check("cli rename move parsed", args_ren.move is True)
+    check("cli rename has no move flag", not hasattr(args_ren, "move"))
     check("cli rename pattern parsed", args_ren.pattern == "%title%")
 
 

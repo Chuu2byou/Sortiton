@@ -21,7 +21,7 @@ def test_data_dir_environment_wins_in_checkout() -> None:
         env["SORTITON_DATA_DIR"] = data
         result = subprocess.run(
             [sys.executable, "-c",
-             "from sortiton.config import PROJECT_DIR; print(PROJECT_DIR)"],
+             "from sortiton.config import current_paths; print(current_paths().project_dir)"],
             cwd=str(BASE), env=env, capture_output=True, text=True, check=False)
     check("the import succeeds", result.returncode == 0, result.stderr[-300:])
     check("SORTITON_DATA_DIR is honoured", result.stdout.strip() == data, result.stdout)
@@ -47,7 +47,7 @@ def test_paths_are_resolved_and_injected_per_run(tmp_path) -> None:
     with config.use_paths(first):
         assert settings.write_value("language", "de")
         assert settings.read_value("language") == "de"
-        assert config.RULES_FILE == first.rules_file
+        assert config.current_paths().rules_file == first.rules_file
         assert fp_cache_path(tmp_path).parent == first.cache_dir / "fingerprints"
         log = output.open_log_file("isoliert")
         try:
@@ -87,7 +87,7 @@ def test_paths_follow_environment_after_import(tmp_path, monkeypatch) -> None:
     assert paths.project_dir == tmp_path
     assert paths.music_source_dir == folder
     assert paths.music_target_dir == tmp_path / "Ziel"
-    assert config.PROJECT_DIR == tmp_path
+    assert config.current_paths().project_dir == tmp_path
     with pytest.raises(FrozenInstanceError):
         paths.project_dir = folder
     with pytest.raises(RuntimeError), config.use_paths(paths):
@@ -135,7 +135,7 @@ def test_track_format_setting() -> None:
 
 def test_theme_setting_and_resolution() -> None:
     """The theme choice persists and Auto resolves the detected system mode."""
-    from sortiton.gui import design
+    from sortiton import palette
 
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "settings.ini"
@@ -152,14 +152,14 @@ def test_theme_setting_and_resolution() -> None:
                   settings.resolve_theme())
 
     with mock.patch.object(settings, "resolve_theme", return_value="auto"), \
-            mock.patch.object(design, "_system_theme", return_value="dark"), \
+            mock.patch.object(palette, "system_theme", return_value="dark"), \
             mock.patch.dict(os.environ, {"SORTITON_THEME": ""}):
         check("Auto follows the detected system theme",
-              design._resolve_theme() == "dark", design._resolve_theme())
+              palette.resolve_theme() == "dark", palette.resolve_theme())
     with mock.patch.object(settings, "resolve_theme", return_value="light"), \
             mock.patch.dict(os.environ, {"SORTITON_THEME": "dark"}):
         check("environment theme override is preserved",
-              design._resolve_theme() == "dark", design._resolve_theme())
+              palette.resolve_theme() == "dark", palette.resolve_theme())
 
 
 def test_settings_keep_percent_values() -> None:
@@ -218,3 +218,76 @@ def test_settings_keep_comments_and_order() -> None:
                   settings.read_tool_values() == {"export.chunk_chars": "50000",
                                                   "export.examples": "10"},
                   str(settings.read_tool_values()))
+
+
+def test_production_paths_ignore_blank_env_and_expand_tilde(tmp_path) -> None:
+    """Whitespace-only environment values fall back; ``~`` paths are expanded."""
+    from sortiton import config
+
+    home = tmp_path / "home"
+    home.mkdir()
+    blank = {name: "   " for name in (
+        "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+        "SORTITON_DATA_DIR", "SORTITON_FOLDER", "SORTITON_TARGET",
+        "SORTITON_EXPORT_DIR", "SORTITON_RULES", "SORTITON_LOG_DIR",
+        "SORTITON_SETTINGS", "SORTITON_BACKUP_DIR", "SORTITON_CACHE_DIR")}
+    paths = config.production_paths(
+        environ=blank, home=home, source_dir=tmp_path / "install", frozen=True)
+    project = home / ".local" / "share" / "sortiton"
+    assert paths.config_home == home / ".config"
+    assert paths.data_home == home / ".local" / "share"
+    assert paths.project_dir == project
+    assert paths.legacy_cache_dir == home / ".cache" / "musik_export"
+    assert paths.export_dir == home / "Downloads" / "Sortiton"
+    assert paths.rules_file == project / "my_rules.ini"
+    assert paths.log_dir == project / "logs"
+    assert paths.settings_file == project / "settings.ini"
+    assert paths.backup_dir == project / "backups"
+    assert paths.cache_dir == project / "cache"
+    assert not paths.legacy_cache_dir.is_relative_to(Path.cwd())
+
+    with mock.patch.dict(os.environ, {"HOME": str(home)}):
+        spelled = config.production_paths(
+            environ={"SORTITON_EXPORT_DIR": "~/out",
+                     "SORTITON_RULES": "  ~/rules.ini  ",
+                     "SORTITON_LOG_DIR": "~/logs"},
+            home=home, source_dir=tmp_path / "install", frozen=True)
+    assert spelled.export_dir == home / "out"
+    assert spelled.rules_file == home / "rules.ini"
+    assert spelled.log_dir == home / "logs"
+
+
+def test_settings_merge_ignores_indented_section_header() -> None:
+    """An indented bracket line is content, not a section header."""
+    import configparser
+
+    from sortiton import settings
+
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.add_section("general")
+    parser.set("general", "language", "en")
+    parser.add_section("tools")
+    parser.set("tools", "export.examples", "5")
+
+    merged = settings._merge_settings(
+        "[general]\nlanguage = de\n  [tools]\n", parser)
+    lines = merged.splitlines()
+    assert lines.count("  [tools]") == 1
+    assert lines.count("[tools]") == 1
+    assert lines.index("  [tools]") < lines.index("[tools]")
+    assert "language = en" in lines
+    assert "export.examples = 5" in lines
+
+
+def test_save_tool_values_skips_newlines() -> None:
+    """A value or key with a line break must not inject extra settings lines."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "settings.ini"
+        with mock.patch.object(settings, "SETTINGS_FILE", path):
+            check("the save call succeeds",
+                  settings.save_tool_values({"good": "1",
+                                             "bad\nkey": "2",
+                                             "victim": "x\n[general]" }))
+            assert settings.read_tool_values() == {"good": "1"}
+        text = path.read_text(encoding="utf-8")
+        assert "victim" not in text and "bad" not in text

@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Thread
 from types import SimpleNamespace
 
-from sortiton import output, tasks
+from sortiton import i18n, output, tasks
 
 
 def test_run_context_isolates_overlapping_runs():
@@ -70,6 +70,21 @@ def test_pool_submission_propagates_run_context():
     assert lines == ["worker"]
 
 
+def test_a_broken_logger_does_not_kill_the_run():
+    """A sink that raises must not abort the task that is writing output."""
+    def broken(_text):
+        raise RuntimeError("Signal source has been deleted")
+
+    context = output.RunContext(logger=broken)
+
+    def action():
+        output.message("still running")
+        output.progress(1, 2, "half")
+        return 0
+
+    assert context.execute(action).returncode == 0
+
+
 def test_legacy_sink_api_is_gone():
     for name in ("set_logger", "set_progress", "set_plan_sink",
                  "set_stats_sink", "last_stats", "default_run_context"):
@@ -122,6 +137,19 @@ def test_task_checks_for_a_context_before_touching_files(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_summary_box_formats_errors_and_optional_hint():
+    lines: list[str] = []
+    context = output.RunContext(logger=lines.append, log_to_file=False)
+
+    context.execute(lambda: output.summary_box("Fertig", errors=2, hint="Hinweis"))
+    assert lines == ["", "=" * 62, "Fertig",
+                     i18n.t("task.error.count", count=2), "Hinweis", "=" * 62]
+
+    lines.clear()
+    context.execute(lambda: output.summary_box("Fertig"))
+    assert lines == ["", "=" * 62, "Fertig", "=" * 62]
+
+
 def test_non_logging_sink_failures_do_not_abort_run():
     def broken(*_args):
         raise ValueError("kaputt")
@@ -152,7 +180,9 @@ def test_all_uses_its_own_stage_counters(monkeypatch, tmp_path):
             return tasks.Step("task.step.tags", run)
         return [stage("tags"), stage("rename"), stage("sort")]
 
-    monkeypatch.setattr(tasks, "_pipeline_steps", steps)
+    from sortiton.tasks import pipeline
+
+    monkeypatch.setattr(pipeline, "_pipeline_steps", steps)
 
     def run(count):
         args = SimpleNamespace(source=str(tmp_path), target=str(tmp_path.parent / "target"),

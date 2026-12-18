@@ -8,12 +8,12 @@ import re
 from pathlib import Path
 
 from . import config, i18n
-from .paths import PathProblem, check_core_paths
 from .config import DEFAULT_LANGUAGE, OFF_VALUES
 from .fileops import atomic_write_text
+from .paths import PathProblem, check_core_paths
 
-SETTINGS_FILE = config.current_paths().settings_file
-_DEFAULT_SETTINGS_FILE = SETTINGS_FILE
+#: Optional override for tests and tools; ``None`` means "ask the active paths".
+SETTINGS_FILE: Path | None = None
 
 SECTION = "general"
 KEY_LANGUAGE = "language"
@@ -37,11 +37,9 @@ FOLDER_KEYS = frozenset(f"{page}_{kind}" for page in FOLDER_PAGES
 _KEY_LINE = re.compile(r"^(?P<key>[^=:#\s][^=:]*?)(?P<sep>\s*[=:]\s*)(?P<value>.*)$")
 
 
-def _settings_file():
-    paths = config.selected_paths()
-    if paths is not None:
-        return paths.settings_file
-    if SETTINGS_FILE != _DEFAULT_SETTINGS_FILE:
+def _settings_file() -> Path:
+    """The settings file of the active run, resolved at call time."""
+    if SETTINGS_FILE is not None:
         return SETTINGS_FILE
     return config.current_paths().settings_file
 
@@ -81,7 +79,7 @@ def _merge_settings(text: str, parser: configparser.ConfigParser) -> str:
 
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
+        if not line[:1].isspace() and stripped.startswith("[") and stripped.endswith("]"):
             flush()
             current = stripped[1:-1].strip()
             seen.add(current)
@@ -208,6 +206,8 @@ def save_tool_values(values: dict[str, str]) -> bool:
         parser.remove_section(SECTION_TOOLS)
     parser.add_section(SECTION_TOOLS)
     for key, value in values.items():
+        if any(char in key or char in value for char in ("\n", "\r")):
+            continue
         parser.set(SECTION_TOOLS, key, value)
     return _write(parser)
 

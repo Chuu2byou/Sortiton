@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import math
+import os
+import shutil
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from ... import config, external, i18n, output
+from ... import config, external, i18n, output, rules
 from ...cancel import NO_CANCEL, Cancelled
 from ...config import READ_WORKERS
+from ...fileops import atomic_write_text
 from ...files import canonical_path, free_path
 from ...paths import PathProblem
 from ..base import (CmdArgs, Feature, Option, Requirement, resolve_args,
@@ -18,6 +23,9 @@ from . import fingerprint, reader, report
 
 MANIFEST_NAME = ".sortiton-export.json"
 """Name of the manifest listing files created by a Sortiton run."""
+
+MAX_THREADS = 64
+"""Upper bound for the reader pool; more threads only waste memory."""
 
 
 def _valid_name(name: object) -> str | None:
@@ -29,21 +37,27 @@ def _valid_name(name: object) -> str | None:
     return name
 
 
-def _read_manifest(outdir: Path) -> list[str]:
-    """Names listed in the old manifest; empty if it is missing or invalid.
+def _read_manifest(outdir: Path) -> list[str] | None:
+    """Names listed in the old manifest.
 
-    Only a fully readable manifest containing a list of names proves ownership;
-    otherwise, nothing is deleted.
+    ``[]`` when there is no manifest yet, ``None`` when a file exists that is
+    not a readable Sortiton manifest.  Only a proven manifest counts as
+    ownership; a foreign file at that path must never be replaced.
     """
+    path = outdir / MANIFEST_NAME
+    if not path.exists() and not path.is_symlink():
+        return []
+    if path.is_symlink():
+        return None
     try:
-        data = json.loads((outdir / MANIFEST_NAME).read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
+        return None
     if not isinstance(data, dict):
-        return []
+        return None
     listed = data.get("files")
     if not isinstance(listed, list):
-        return []
+        return None
     names: list[str] = []
     for item in listed:
         name = _valid_name(item)
@@ -53,30 +67,13 @@ def _read_manifest(outdir: Path) -> list[str]:
 
 
 def _write_manifest(outdir: Path, names: list[str]) -> None:
-    """Write the manifest for files created so far in this run."""
+    """Write the manifest atomically, so a crash cannot corrupt it."""
     try:
-        (outdir / MANIFEST_NAME).write_text(
-            json.dumps({"version": 1, "files": names}, ensure_ascii=False) + "\n",
-            encoding="utf-8")
+        atomic_write_text(
+            outdir / MANIFEST_NAME,
+            json.dumps({"version": 1, "files": names}, ensure_ascii=False) + "\n")
     except OSError:
         pass
-
-
-def _clear_reports(outdir: Path) -> list[str]:
-    """Remove only reports listed in the old manifest.
-
-    If the manifest is missing or unreadable, leave every file untouched,
-    including a user TSV that happens to have a report-like name. Return the
-    (still empty) list of files created in this run.
-    """
-    old = _read_manifest(outdir)
-    for name in old:
-        try:
-            (outdir / name).unlink(missing_ok=True)
-        except OSError:
-            pass
-    _write_manifest(outdir, [])
-    return []
 
 
 class _Output:
@@ -86,33 +83,96 @@ class _Output:
     name already exists and is not ours, choose a free name (`` (2)``) so the
     promise that nothing is overwritten also holds for a user-selected folder.
 
-    Record the name in the manifest *before* writing: if the run stops midway,
-    the partial file is treated as ours and cleaned up next time instead of
-    being left behind as an unknown file.
+    Everything is written into a staging folder first. Only :meth:`commit`
+    moves the finished files into the output folder and removes superseded
+    reports, so a failed run leaves the previous report complete on disk.
     """
 
     def __init__(self, outdir: Path) -> None:
         self.outdir = outdir
         self.names: list[str] = []
+        previous = _read_manifest(outdir)
+        self._foreign_manifest = previous is None
+        self._previous = previous or []
+        self._owned = set(self._previous)
+        self._claimed: list[str] = []
+        self._staged: dict[str, Path] = {}
+        self._stage_dir = Path(tempfile.mkdtemp(
+            dir=outdir, prefix=".sortiton-stage-"))
+        self._committed = False
+
+    def discard(self) -> None:
+        """Drop the staging folder of an aborted run; never touch the reports."""
+        if self._committed:
+            return
+        shutil.rmtree(self._stage_dir, ignore_errors=True)
 
     def _claim(self, name: str) -> Path:
-        """Return the target path for ``name``, choosing `` (2)`` if needed."""
-        if name in self.names:
-            return self.outdir / name
-        path = free_path(self.outdir / name)
-        self.names.append(path.name)
-        _write_manifest(self.outdir, self.names)
-        return path
+        """Return the staged path for ``name``, choosing a free final name."""
+        if name in self._staged:
+            return self._staged[name]
+        if name in self._owned:
+            final = self.outdir / name
+        else:
+            final = free_path(self.outdir / name)
+        staged = self._stage_dir / final.name
+        self._claimed.append(name)
+        self._staged[name] = staged
+        self.names.append(final.name)
+        self._owned.add(final.name)
+        return staged
 
     def write(self, name: str, text: str) -> str:
-        """Write ``text`` and return the name actually used."""
+        """Write ``text`` into the staging folder; return the name used."""
         path = self._claim(name)
-        path.write_text(text, encoding="utf-8")
+        atomic_write_text(path, text)
         return path.name
 
     def open(self, name: str):
-        """Open ``name`` for writing (for line-by-line output)."""
+        """Open ``name`` in the staging folder for line-by-line output."""
         return self._claim(name).open("w", encoding="utf-8")
+
+    def commit(self) -> None:
+        """Move the staged reports into place and store the final manifest."""
+        if self._foreign_manifest:
+            raise OSError("foreign manifest")
+        backup_dir = self._stage_dir / ".old"
+        backup_dir.mkdir(exist_ok=True)
+        placed: list[Path] = []
+        saved: list[tuple[Path, Path]] = []
+        try:
+            for name in self.names:
+                staged = self._staged.get(name) or next(
+                    path for key, path in self._staged.items()
+                    if path.name == name)
+                target = self.outdir / name
+                if target.exists():
+                    saved_target = backup_dir / name
+                    os.replace(target, saved_target)
+                    saved.append((target, saved_target))
+                os.replace(staged, target)
+                placed.append(target)
+        except BaseException:
+            for target in placed:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            for target, saved_target in saved:
+                try:
+                    os.replace(saved_target, target)
+                except OSError:
+                    pass
+            raise
+        for name in self._previous:
+            if name not in self.names:
+                try:
+                    (self.outdir / name).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        _write_manifest(self.outdir, self.names)
+        self._committed = True
+        shutil.rmtree(self._stage_dir, ignore_errors=True)
 
 
 def cmd_export(args: CmdArgs) -> int:
@@ -122,7 +182,9 @@ def cmd_export(args: CmdArgs) -> int:
     cancel = getattr(args, "cancel", NO_CANCEL)
 
     for option in FEATURE.options:
-        if option.kind not in ("int", "float") or option.minimum is None:
+        if option.kind not in ("int", "float"):
+            continue
+        if option.minimum is None and option.maximum is None:
             continue
         value = getattr(args, option.name, None)
         if value is None:
@@ -130,23 +192,34 @@ def cmd_export(args: CmdArgs) -> int:
         try:
             number = float(value)
         except (TypeError, ValueError):
-            continue
-        if number < option.minimum:
+            output.message(i18n.t("export.error.number", option=option.name))
+            return 2
+        if not math.isfinite(number):
+            output.message(i18n.t("export.error.number", option=option.name))
+            return 2
+        if option.name == "fp_threshold" and not 0.0 <= number <= 1.0:
+            output.message(i18n.t("export.error.threshold"))
+            return 2
+        if option.minimum is not None and number < option.minimum:
             output.message(i18n.t("export.error.minimum", option=option.name,
                                   minimum=option.minimum))
             return 2
-
-    if not 0.0 <= args.fp_threshold <= 1.0:
-        output.message(i18n.t("export.error.threshold"))
-        return 2
+        if option.maximum is not None and number > option.maximum:
+            output.message(i18n.t("export.error.maximum", option=option.name,
+                                  maximum=option.maximum))
+            return 2
 
     lacking = external.missing(FEATURE, args)
     if lacking:
         output.message(external.format_missing(lacking))
         return 2
 
+    folder_text = "" if args.folder is None else str(args.folder)
+    if not folder_text.strip():
+        output.message(i18n.t("task.error.folder", path=args.folder or ""))
+        return 2
     try:
-        root = canonical_path(args.folder)
+        root = canonical_path(folder_text)
         if not root.is_dir():
             output.message(i18n.t("task.error.folder", path=root))
             return 2
@@ -154,7 +227,7 @@ def cmd_export(args: CmdArgs) -> int:
         output.message(i18n.t("task.error.folder", path=args.folder))
         return 2
 
-    outdir = args.output or config.current_paths().export_dir
+    fallback = args.output or config.current_paths().export_dir
     try:
         if args.output:
             outdir = Path(args.output).expanduser()
@@ -171,9 +244,15 @@ def cmd_export(args: CmdArgs) -> int:
         created_here = not outdir.exists()
         outdir.mkdir(parents=True, exist_ok=True)
     except (OSError, RuntimeError, ValueError) as error:
-        output.message(i18n.t("export.error.outdir", path=outdir, error=error))
+        output.message(i18n.t("export.error.outdir", path=fallback, error=error))
         return 2
 
+    if _read_manifest(outdir) is None:
+        output.message(i18n.t("export.error.manifest_conflict",
+                              path=outdir / MANIFEST_NAME))
+        return 2
+
+    out: _Output | None = None
     try:
         recs = reader.scan(root, args.threads, cancel)
         if not recs:
@@ -185,8 +264,6 @@ def cmd_export(args: CmdArgs) -> int:
                 except OSError:
                     pass
             return 1
-        # Clear owned reports and continue the output manifest.
-        _clear_reports(outdir)
         out = _Output(outdir)
 
         lang = args.report_lang or i18n.get_language()
@@ -208,7 +285,8 @@ def cmd_export(args: CmdArgs) -> int:
 
         report.write_report(sections, out.write)
         parts = report.write_chunks(recs, out.write, args.chunk_chars)
-        out.write("00_prompt.md", report.prompt_text(lang, len(recs), len(parts)))
+        out.write("00_prompt.md", report.prompt_text(lang, len(recs), parts,
+                                                     rules.active_rules_text(lang=lang)))
         if args.jsonl:
             for rec in recs:
                 cancel.check()
@@ -216,6 +294,7 @@ def cmd_export(args: CmdArgs) -> int:
             with out.open("alle_tags.jsonl") as handle:
                 for rec in recs:
                     handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        out.commit()
     except Cancelled:
         output.message(i18n.t("task.cancelled"))
         output.message(i18n.t("export.cancelled", outdir=str(outdir.resolve())))
@@ -223,6 +302,9 @@ def cmd_export(args: CmdArgs) -> int:
     except OSError as error:
         output.message(i18n.t("export.error.write", path=outdir, error=error))
         return 2
+    finally:
+        if out is not None:
+            out.discard()
 
     errors = sum(1 for rec in recs if rec["error"])
     output.message(i18n.t("export.done", files=len(recs), outdir=str(outdir.resolve())))
@@ -243,22 +325,28 @@ FEATURE = Feature(
         Option("output", "folder", None, "cli.export.output",
                flags=("-o", "--output", "--ausgabe"), path_role="output_folder"),
         Option("chunk_chars", "int", 60000, "cli.export.chunk",
-               flags=("--chunk-chars", "--chunk-zeichen"), minimum=1000),
+               flags=("--chunk-chars", "--chunk-zeichen"), minimum=1000,
+               section="report"),
         Option("examples", "int", 40, "cli.export.examples",
-               flags=("--examples", "--beispiele"), minimum=1),
-        Option("jsonl", "bool", False, "cli.export.jsonl", flags=("--jsonl",)),
+               flags=("--examples", "--beispiele"), minimum=1, section="report"),
+        Option("jsonl", "bool", False, "cli.export.jsonl", flags=("--jsonl",),
+               section="report"),
         Option("check_case", "bool", False, "cli.export.check_case",
-               flags=("--check-case", "--gross-klein")),
+               flags=("--check-case", "--gross-klein"), section="report"),
         Option("fingerprint", "bool", False, "cli.export.fingerprint",
-               flags=("--fingerprint",)),
+               flags=("--fingerprint",), section="advanced"),
         Option("fp_seconds", "int", 120, "cli.export.fp_seconds",
-               flags=("--fp-seconds", "--fp-sekunden"), minimum=1),
+               flags=("--fp-seconds", "--fp-sekunden"), minimum=1,
+               section="advanced"),
         Option("fp_threshold", "float", 0.70, "cli.export.fp_threshold",
-               flags=("--fp-threshold", "--fp-schwelle"), minimum=0.0, maximum=1.0),
+               flags=("--fp-threshold", "--fp-schwelle"), minimum=0.0, maximum=1.0,
+               section="advanced"),
         Option("threads", "int", READ_WORKERS, "cli.export.threads",
-               flags=("--threads",), minimum=1),
+               flags=("--threads",), minimum=1, maximum=MAX_THREADS,
+               section="advanced"),
         Option("report_lang", "choice", "", "cli.export.report_lang",
-               flags=("--report-language",), choices=("", "en", "de")),
+               flags=("--report-language",), choices=("", "en", "de"),
+               section="report"),
     ),
     output_outside_source=True,
     requires=(

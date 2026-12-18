@@ -21,10 +21,24 @@ def test_build_name_keeps_placeholders_in_tag_values_literal() -> None:
     check("placeholders inside a tag stay literal",
           name == "A - 100% %track%", name)
 
-    # Truncation at MAX_NAME_LENGTH must not leave a trailing period.
-    chopped = files.safe_name("x" * (files.MAX_NAME_LENGTH - 1) + "." + "y" * 10)
+    # Truncation at MAX_NAME_BYTES must not leave a trailing period.
+    chopped = files.safe_name("x" * (files.MAX_NAME_BYTES - 1) + "." + "y" * 10)
     check("a truncated name does not end in a dot",
           not chopped.endswith("."), repr(chopped[-5:]))
+
+
+def test_safe_name_limits_utf8_bytes_not_characters() -> None:
+    """A CJK name is cut by bytes, so the file system accepts it."""
+    name = files.safe_name("漢" * 200)
+    check("the name fits the byte limit",
+          len(name.encode("utf-8")) <= files.MAX_NAME_BYTES,
+          str(len(name.encode("utf-8"))))
+    check("no character was split", "\ufffd" not in name, name)
+    check("the name is not empty", bool(name), name)
+
+    # A name that already fits stays untouched.
+    short = "漢" * 10
+    check("a short name is unchanged", files.safe_name(short) == short)
 
 
 def test_file_names_cannot_escape_the_folder() -> None:
@@ -123,6 +137,23 @@ def test_open_new_never_truncates() -> None:
         check("a second name is used", first_path != second_path, str(second_path))
         check("the first file survives", first_path.read_text() == "first\n")
         check("the second file is separate", second_path.read_text() == "second\n")
+
+
+def test_free_path_and_open_new_share_the_name_limit() -> None:
+    """Both helpers use the same upper bound for numbered fallback names."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "log.txt"
+        path.write_text("", encoding="utf-8")
+        (Path(tmp) / "log (2).txt").write_text("", encoding="utf-8")
+        failures = 0
+        with mock.patch.object(files, "_FREE_NAME_LIMIT", 2):
+            for call in (lambda: files.free_path(path),
+                         lambda: files.open_new(path)):
+                try:
+                    call()
+                except RuntimeError:
+                    failures += 1
+        check("both helpers stop at the shared limit", failures == 2, str(failures))
 
 
 def test_same_content_rejects_an_early_difference() -> None:
@@ -264,3 +295,34 @@ def test_copy_fallback_removes_an_incomplete_destination() -> None:
         check("the partial destination is removed", not target.exists())
         check("the source survives", source.read_bytes() == b"source")
         check("no temporary files remain", not list(Path(tmp).glob(".*.tmp")))
+
+
+def test_broken_symlink_counts_as_an_existing_entry() -> None:
+    """A dangling symlink still occupies its name and must never be replaced."""
+    from sortiton import fileops
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        dangling = root / "track.mp3"
+        dangling.symlink_to(root / "missing-target")
+        check("free_path chooses the next free name",
+              files.free_path(dangling) == root / "track (2).mp3",
+              str(files.free_path(dangling)))
+        check("free_target chooses the next free name",
+              files.free_target(dangling, set()) == root / "track (2).mp3",
+              str(files.free_target(dangling, set())))
+        renamed, handle = files.open_new(dangling)
+        handle.close()
+        check("open_new skips the dangling name",
+              renamed == root / "track (2).mp3", str(renamed))
+
+        source = root / "source.mp3"
+        source.write_bytes(b"audio")
+        failed = False
+        try:
+            fileops.move_no_clobber(source, dangling)
+        except FileExistsError:
+            failed = True
+        check("move_no_clobber refuses the dangling target", failed)
+        check("the dangling symlink is untouched", dangling.is_symlink())
+        check("the source survives", source.read_bytes() == b"audio")

@@ -96,7 +96,7 @@ def scan(root, workers, cancel=None):
 
     results: list = [None] * total
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures = {pool.submit(read_file, root, path): index
+    futures = {output.submit_with_context(pool, read_file, root, path): index
                for index, path in enumerate(files)}
     cancelled = False
     try:
