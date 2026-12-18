@@ -688,3 +688,37 @@ def test_external_version_does_not_inherit_stdin() -> None:
             mock.patch.object(external.subprocess, "run", return_value=done) as run:
         assert external.version(external.FPCALC) == "1.6.1"
     assert run.call_args.kwargs.get("stdin") is subprocess.DEVNULL
+
+
+@pytest.mark.external
+def test_fixes_reports_non_utf8_csv_without_changes() -> None:
+    """A Windows-1252 CSV gives a readable message, not a traceback."""
+    import unittest.mock as mock
+
+    from sortiton import external, output
+    from sortiton.features.fixes import cmd_fixes
+    from sortiton.tags import read_info
+
+    if not (external.available(external.MUTAGEN) or external.available(external.FFPROBE)):
+        pytest.skip("no tag reader (mutagen/ffprobe)")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "music"
+        root.mkdir()
+        song = root / "song.flac"
+        if not _make_flac(song):
+            pytest.skip("ffmpeg is required to build a FLAC")
+            return
+        write_tags(song, {"artist": "Demo", "title": "Song"})
+        before = song.read_bytes()
+        csv_file = Path(tmp) / "fixes.csv"
+        csv_file.write_bytes(
+            "path;field;old;new\nsong.flac;artist;Demo;Björk\n".encode("cp1252"))
+        messages: list[str] = []
+        with mock.patch.object(output, "message", side_effect=messages.append):
+            rc = cmd_fixes(SimpleNamespace(file=str(csv_file), root=str(root),
+                                           apply=True, backup=False))
+        text = "\n".join(messages)
+        check("the bad encoding returns 2", rc == 2, str(rc))
+        check("the message mentions UTF-8", "UTF-8" in text, text)
+        check("the file is unchanged", song.read_bytes() == before)
+        check("the tags are unchanged", read_info(song).artist == ["Demo"])

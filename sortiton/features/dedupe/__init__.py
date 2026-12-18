@@ -178,8 +178,8 @@ def cmd_dedupe(args: CmdArgs) -> int:
     args = resolve_args(FEATURE, args)
     cancel = getattr(args, "cancel", NO_CANCEL)
 
-    folder_text = str(args.folder or "").strip()
-    if not folder_text:
+    folder_text = "" if args.folder is None else str(args.folder)
+    if not folder_text.strip():
         output.message(i18n.t("task.error.folder", path=args.folder or ""))
         return 2
     root = canonical_path(folder_text)
@@ -201,7 +201,10 @@ def cmd_dedupe(args: CmdArgs) -> int:
     output.message(i18n.t("dedupe.label.target",
                           value=str(root / DUPLICATES_DIR)))
 
-    files = list(iter_audio(root))
+    skipped_links: list[Path] = []
+    files = list(iter_audio(root, skipped=skipped_links))
+    for path in skipped_links:
+        output.message(i18n.t("task.skip.symlink", name=path.name))
     output.message(i18n.t("task.label.files", value=len(files)))
     output.message()
 

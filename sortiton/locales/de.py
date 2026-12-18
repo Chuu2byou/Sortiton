@@ -107,6 +107,8 @@ DE: dict[str, str] = {
     "fixes.row_error": "  Zeile {line}: abgelehnt - {reason}",
     "fixes.error.csv": "  FEHLER: CSV-Datei nicht gefunden: {path}",
     "fixes.error.read": "  FEHLER: {path} kann nicht gelesen werden: {error}",
+    "fixes.error.encoding": ("  FEHLER: {path} ist nicht UTF-8-kodiert "
+                             "(z. B. Windows-1252). Bitte als UTF-8 speichern."),
     "fixes.error.no_rows": "  FEHLER: keine verwendbaren Zeilen in {path}.",
     "fixes.error.columns": "4 Spalten erwartet (path;field;old;new), {count} gefunden",
     "fixes.error.path": "Pfad fehlt",
@@ -416,6 +418,8 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "task.diff.none": "  Keine Tag-Änderungen.",
     "task.diff.csv": "  Diff-CSV: {path} ({count} Zeile(n))",
     "task.diff.csv_error": "  FEHLER: Diff-CSV konnte nicht geschrieben werden ({path}): {error}",
+    "task.diff.csv_exists": ("  FEHLER: Konflikt: Diff-CSV-Ziel ist bereits belegt, "
+                             "nichts geschrieben ({path})"),
     "task.label.mode": "  Modus  : {value}",
     "task.title.tags": "MUSIK - TAG-BEREINIGUNG",
     "task.title.rename": "MUSIK - UMBENENNEN (Tags -> Dateiname)",
@@ -430,6 +434,7 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "task.ok": "  OK: {name}",
     "task.error.file": "  FEHLER '{name}': {error}",
     "task.error.unreadable": "  ÜBERSPRUNGEN (kein Leseprogramm konnte sie lesen): {name}",
+    "task.skip.symlink": "  ÜBERSPRUNGEN (symbolischer Link, bleibt unverändert): {name}",
     "task.progress.backup": "sichere …",
     "task.backup.done": "  Backup von {count} Datei(en): {path}",
     "task.backup.failed": "  Backup-Ordner konnte nicht angelegt werden ({path}): {error}",
@@ -886,6 +891,7 @@ vocaloid = Vocaloid
     "restore.skip.unknown": "  übersprungen (nicht rücknehmbar): {op}",
     "restore.skip.changed": "  übersprungen (seit dem Lauf geändert: {fields}): {name}",
     "restore.skip.modified": "  behalten (die Kopie weicht vom Original ab): {name}",
+    "restore.skip.replaced": "  übersprungen (die Datei wurde seit dem Lauf ersetzt): {name}",
     "restore.list.title": "  Journale im Log-Ordner: {count}",
     "restore.list.none": "  Noch keine Journale ({path}).",
     "restore.list.empty": "keine Änderungen",

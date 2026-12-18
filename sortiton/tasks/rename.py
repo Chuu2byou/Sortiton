@@ -45,8 +45,11 @@ def cmd_rename(args: CmdArgs) -> int:
         unreadable: list[Path] = list(pipeline_state.get("unreadable", []))
         tags_list: list[dict] | None = None
     else:
-        files = list(iter_audio(root))
+        skipped_links: list[Path] = []
+        files = list(iter_audio(root, skipped=skipped_links))
         total = len(files)
+        for path in skipped_links:
+            message(i18n.t("task.skip.symlink", name=path.name))
         unreadable = []
         tags_list = None
 

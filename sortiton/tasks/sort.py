@@ -105,9 +105,12 @@ def cmd_sort(args: CmdArgs) -> int:
         tags_list: list[dict] | None = None
         message()
     else:
-        files = list(iter_audio(source))
+        skipped_links: list[Path] = []
+        files = list(iter_audio(source, skipped=skipped_links))
         total = len(files)
         message()
+        for path in skipped_links:
+            message(i18n.t("task.skip.symlink", name=path.name))
         try:
             unreadable = []
             tags_list = probe_many(files, report=lambda i, name: progress(i, total, name),

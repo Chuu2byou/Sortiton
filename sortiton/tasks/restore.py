@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .. import config, i18n, journal
 from ..cancel import NO_CANCEL, Cancelled
-from ..files import same_content
+from ..files import audio_digest, content_digest, same_content
 from ..output import (banner, message, progress, report_plan, report_stats,
                       require_run_context)
 from ..tags import TAG_FIELDS, read_info, write_tags
@@ -56,7 +56,9 @@ def _copy_unchanged(original: Path, copy: Path) -> bool:
 
     Undoing tags rewrites the metadata container (for example FLAC padding),
     so the bytes can differ even though the copy is semantically unchanged.
-    A same-size copy with identical parsed metadata is accepted then.
+    A same-size copy with identical parsed metadata is *not* enough: two
+    different recordings can share size and tags.  The audio stream itself has
+    to match, otherwise the copy is kept.
     """
     if same_content(original, copy):
         return True
@@ -66,7 +68,37 @@ def _copy_unchanged(original: Path, copy: Path) -> bool:
     except OSError:
         return False
     first, second = read_info(original), read_info(copy)
-    return (not first.error and not second.error and first == second)
+    if first.error or second.error or first != second:
+        return False
+    digest = audio_digest(original)
+    return bool(digest) and digest == audio_digest(copy)
+
+
+def _same_file_state(step: dict, path: Path) -> bool:
+    """True when ``path`` is still the file the journal recorded.
+
+    The journal stores size, mtime and inode of the moved file.  A file that
+    was replaced (or edited) since then must not be moved back: the undo would
+    carry a foreign file to the old name.  Journals without that data (written
+    by an older version) cannot be checked and are accepted.
+    """
+    recorded = step.get("state")
+    if not isinstance(recorded, dict):
+        return True
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    for key, value in (("size", stat.st_size), ("mtime_ns", stat.st_mtime_ns)):
+        if key in recorded and recorded[key] != value:
+            return False
+    if "sha256" in recorded:
+        try:
+            if content_digest(path) != recorded["sha256"]:
+                return False
+        except OSError:
+            return False
+    return True
 
 
 def _undo_step(step: dict) -> str:
@@ -113,6 +145,9 @@ def _undo_step(step: dict) -> str:
             target = step["target"]
             if not source.is_file():
                 message(i18n.t("restore.skip.missing", name=source.name))
+                return "skipped"
+            if not _same_file_state(step, source):
+                message(i18n.t("restore.skip.replaced", name=source.name))
                 return "skipped"
             if target.exists():
                 message(i18n.t("restore.skip.exists", name=target.name))
@@ -262,12 +297,18 @@ def cmd_restore(args: CmdArgs) -> int:
                 message(i18n.t("restore.skip.missing", name=target.name))
                 skipped += 1
                 continue
+            if (target.is_file()
+                    and not _same_file_state({"state": event.get("state")}, target)):
+                message(i18n.t("restore.skip.replaced", name=target.name))
+                skipped += 1
+                continue
             if exists(source):
                 message(i18n.t("restore.skip.exists", name=source.name))
                 skipped += 1
                 continue
             steps.append({"op": "move", "kind": op, "source": target,
-                          "target": source, "backup": now(target)})
+                          "target": source, "backup": now(target),
+                          "state": event.get("state")})
             plan_move(source, target)
             report_plan(op, source=target, target=source)
             message(f"  {target.name}  ->  {source}")

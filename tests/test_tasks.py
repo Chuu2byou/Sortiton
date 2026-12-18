@@ -952,3 +952,149 @@ def test_backup_cancellation_retires_the_incomplete_folder(tmp_path: Path) -> No
     retired = list((backups / "failed").glob("backup_*"))
     check("the incomplete folder is retired for evidence", len(retired) == 1,
           str(retired))
+
+
+def test_diff_csv_never_overwrites_an_existing_file() -> None:
+    """An occupied --diff-csv target is a conflict; existing bytes stay intact."""
+    from sortiton import tasks
+    from sortiton.tasks import tags as tag_tasks
+
+    with tempfile.TemporaryDirectory() as src:
+        root = Path(src)
+        (root / "one.mp3").write_bytes(b"one")
+        csv_path = root / "changes.csv"
+        original = b"keep these bytes\n"
+        csv_path.write_bytes(original)
+        tags = {"artist": "Artist ", "album_artist": "", "album": "", "title": "Title",
+                "genre": "", "track": "", "disc": "", "year": ""}
+        lines: list[str] = []
+        args = SimpleNamespace(folder=src, apply=False, backup=False, diff=False,
+                               diff_csv=str(csv_path))
+        with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]), \
+                mock.patch.object(tag_tasks, "message",
+                                  side_effect=lambda text="": lines.append(str(text))):
+            rc = tasks.cmd_tags(args)
+        check("an occupied target is a conflict", rc == 2, str(rc))
+        check("the existing file is byte-identical", csv_path.read_bytes() == original)
+        check("the conflict is reported", "ERROR" in "\n".join(lines), "\n".join(lines))
+
+        fresh = root / "new.csv"
+        args = SimpleNamespace(folder=src, apply=False, backup=False, diff=False,
+                               diff_csv=str(fresh))
+        with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]):
+            rc = tasks.cmd_tags(args)
+        check("a new target is created", rc == 0 and fresh.is_file(), str(rc))
+
+
+def test_sort_skips_symlinks_and_keeps_them_unchanged(tmp_path: Path) -> None:
+    """A relative symlink is skipped explicitly and stays untouched; undo still works."""
+    from sortiton import tasks
+    from sortiton.tasks import sort as sort_tasks
+
+    source = tmp_path / "source"
+    source.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    real = outside / "real.mp3"
+    real.write_bytes(b"history")
+    link = source / "link.mp3"
+    link.symlink_to(Path("..") / "outside" / "real.mp3")
+    track = source / "track.mp3"
+    track.write_bytes(b"track")
+
+    target = tmp_path / "library"
+    tags = {"artist": "Artist", "album_artist": "", "album": "Album",
+            "title": "Title", "genre": "", "track": "", "disc": "", "year": ""}
+    lines: list[str] = []
+    args = SimpleNamespace(source=str(source), target=str(target),
+                           pattern="%artist% - %title%", move=True, apply=True,
+                           backup=False)
+    with mock.patch.object(sort_tasks, "probe_many", return_value=[dict(tags)]) as probe, \
+            mock.patch.object(sort_tasks, "message",
+                              side_effect=lambda text="": lines.append(str(text))):
+        rc = tasks.cmd_sort(args)
+
+    check("the sort succeeds", rc == 0, str(rc))
+    check("the symlink was not probed", probe.call_count == 1, str(probe.call_count))
+    check("the symlink is still a symlink", link.is_symlink())
+    check("the relative link text is unchanged",
+          link.readlink() == Path("..") / "outside" / "real.mp3", str(link.readlink()))
+    check("the link target still exists", real.read_bytes() == b"history")
+    check("the regular file was moved", not track.exists())
+    check("the skip is reported",
+          any("link.mp3" in line and "SKIPPED" in line for line in lines),
+          "\n".join(lines))
+
+
+def test_prune_backups_protects_an_active_backup(tmp_path: Path) -> None:
+    """An incomplete folder with a held lock is active and is never retired."""
+    from sortiton import backup
+
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    active = backups / "backup_2026-01-01_00-00-00"
+    active.mkdir()
+    (active / ".incomplete").write_text("incomplete\n", encoding="utf-8")
+    paths = replace(config.current_paths(), backup_dir=backups)
+    with config.use_paths(paths):
+        lock = backup._try_lock(active)
+        check("the test can hold the backup lock", lock is not None)
+        try:
+            backup.prune_backups(keep=1)
+            check("the active backup stays in the backup namespace", active.is_dir())
+            check("the active backup is not moved to failed",
+                  not (backups / "failed" / active.name).exists())
+        finally:
+            backup._unlock(lock)
+        backup.prune_backups(keep=1)
+        check("an orphaned incomplete backup is retired",
+              not active.exists()
+              and (backups / "failed" / active.name).is_dir())
+
+
+def test_path_check_and_execution_use_the_exact_same_path(tmp_path: Path) -> None:
+    """A trailing space is a real part of the folder name, not whitespace to strip."""
+    from sortiton import tasks
+    from sortiton.tasks import sort as sort_tasks
+
+    spaced = tmp_path / "music "
+    spaced.mkdir()
+    plain = tmp_path / "music"
+    plain.mkdir()
+    (spaced / "spaced.mp3").write_bytes(b"one")
+    (plain / "plain.mp3").write_bytes(b"two")
+    target = tmp_path / "library"
+    tags = {"artist": "A", "album_artist": "", "album": "", "title": "T",
+            "genre": "", "track": "", "disc": "", "year": ""}
+    lines: list[str] = []
+    args = SimpleNamespace(source=str(spaced), target=str(target),
+                           pattern="%artist% - %title%", move=False, apply=False,
+                           backup=False)
+    with mock.patch.object(sort_tasks, "probe_many", return_value=[dict(tags)]), \
+            mock.patch.object(sort_tasks, "message",
+                              side_effect=lambda text="": lines.append(str(text))):
+        rc = tasks.cmd_sort(args)
+    output_text = "\n".join(lines)
+    check("the spaced folder is accepted", rc == 0, output_text)
+    check("only the spaced folder is processed",
+          "spaced.mp3" in output_text and "plain.mp3" not in output_text, output_text)
+
+    missing_spaced = tmp_path / "missing "
+    args = SimpleNamespace(source=str(missing_spaced), target=str(target),
+                           pattern="%artist% - %title%", move=False, apply=False,
+                           backup=False)
+    with mock.patch.object(sort_tasks, "message"):
+        rc = tasks.cmd_sort(args)
+    check("a missing spaced path is not silently stripped", rc == 2, str(rc))
+
+    plain_only = tmp_path / "plain-only"
+    plain_only.mkdir()
+    (plain_only / "a.mp3").write_bytes(b"x")
+    args = SimpleNamespace(source=str(plain_only) + " ", target=str(target),
+                           pattern="%artist% - %title%", move=False, apply=False,
+                           backup=False)
+    with mock.patch.object(sort_tasks, "probe_many"), \
+            mock.patch.object(sort_tasks, "message"):
+        rc = tasks.cmd_sort(args)
+    check("an existing unstripped neighbour does not validate another path",
+          rc == 2, str(rc))

@@ -119,7 +119,7 @@ matches artist, title, album and duration and needs mutagen or ffprobe.
 
 Runs create logs and journals in `logs/`. Backups are on by default in the GUI;
 use `--backup` on the CLI. `sortiton restore --list` lists undoable runs,
-`sortiton restore --apply` reverses the last one.
+`sortiton restore --apply` reverses the last run that actually changed something.
 
 ## Environment variables
 

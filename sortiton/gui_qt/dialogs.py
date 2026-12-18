@@ -247,7 +247,9 @@ class RestoreDialog(QDialog):
                                    f"  {summary}")
             item.setSizeHint(QSize(0, theme.px(44)))
             self.journals.addItem(item)
-        self.journals.setCurrentRow(0)
+        default_row = next((row for row, path in enumerate(self._paths)
+                            if journal.has_undoable_events(path)), 0)
+        self.journals.setCurrentRow(default_row)
 
     def _show_plan(self, row: int) -> None:
         if not 0 <= row < len(self._paths):

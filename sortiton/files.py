@@ -6,6 +6,7 @@ import filecmp
 import hashlib
 import os
 import re
+import subprocess
 from pathlib import Path
 
 from . import i18n
@@ -163,6 +164,35 @@ def same_content(a: Path, b: Path) -> bool:
         return False
 
 
+#: Upper bound for one stream hash.  A stuck ffmpeg must not block an undo.
+STREAM_HASH_TIMEOUT = 300.0
+
+
+def audio_digest(path: Path) -> str:
+    """SHA-256 of the *audio stream* of ``path``; "" when it cannot be told.
+
+    Tags live in a separate container, so two files with the same audio but
+    different metadata share this digest.  That is exactly the question an undo
+    has to answer: is this still the same recording?  A byte comparison cannot
+    answer it, because rewriting tags changes the container.
+    """
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
+             "-c", "copy", "-f", "streamhash", "-hash", "sha256", "-"],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            timeout=STREAM_HASH_TIMEOUT, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if result.returncode != 0:
+        return ""
+    for line in reversed((result.stdout or "").splitlines()):
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) == 3 and parts[0].isdigit() and parts[2]:
+            return parts[2]
+    return ""
+
+
 def canonical_path(path: Path | str) -> Path:
     """Resolve paths physically for comparison; relative paths use the CWD."""
     return Path(path).expanduser().resolve()
@@ -185,8 +215,14 @@ def target_inside_source(source: Path | str, target: Path | str) -> bool:
         return False
 
 
-def iter_audio(root: Path, extensions: set[str] = AUDIO_EXTENSIONS):
-    """Yield every audio file below ``root`` (hidden entries are ignored)."""
+def iter_audio(root: Path, extensions: set[str] = AUDIO_EXTENSIONS,
+               skipped: list[Path] | None = None):
+    """Yield every audio file below ``root`` (hidden entries are ignored).
+
+    Symbolic links are not followed: moving or copying a link would either
+    break its relative target or silently duplicate the target file.  Such
+    links are left untouched and, when ``skipped`` is given, collected there.
+    """
     for folder, subfolders, files in os.walk(root):
         # Sort traversal for reproducible collision suffixes.
         subfolders[:] = sorted((d for d in subfolders if not d.startswith(".")),
@@ -195,5 +231,10 @@ def iter_audio(root: Path, extensions: set[str] = AUDIO_EXTENSIONS):
             if name.startswith("."):
                 continue
             path = Path(folder) / name
-            if path.suffix.lower() in extensions:
-                yield path
+            if path.suffix.lower() not in extensions:
+                continue
+            if path.is_symlink():
+                if skipped is not None:
+                    skipped.append(path)
+                continue
+            yield path

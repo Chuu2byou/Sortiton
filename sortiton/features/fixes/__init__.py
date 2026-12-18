@@ -67,13 +67,17 @@ def cmd_fixes(args: CmdArgs) -> int:
         return 2
     try:
         text = csv_path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        output.message(i18n.t("fixes.error.encoding", path=csv_path))
+        return 2
     except OSError as error:
         output.message(i18n.t("fixes.error.read", path=csv_path, error=error))
         return 2
 
     root: Path | None = None
-    root_text = str(getattr(args, "root", "") or "").strip()
-    if root_text:
+    raw_root = getattr(args, "root", "") or ""
+    root_text = "" if raw_root is None else str(raw_root)
+    if root_text.strip():
         root = canonical_path(root_text)
         if not root.is_dir():
             output.message(i18n.t("task.error.folder", path=root))

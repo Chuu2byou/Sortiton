@@ -12,7 +12,7 @@ from pathlib import Path
 from .. import i18n, journal
 from ..cancel import NO_CANCEL, Cancelled
 from ..config import WRITE_WORKERS
-from ..fileops import atomic_write_text
+from ..fileops import atomic_write_new_text
 from ..files import iter_audio
 from ..output import (banner, colorize, message, progress, report_plan,
                       report_stats, require_run_context, submit_with_context)
@@ -95,7 +95,7 @@ def _write_diff_csv(groups: dict[str, dict[tuple[str, str], list[Path]]],
     writer = csv.writer(stream, delimiter=";", lineterminator="\n")
     writer.writerow(("path", "field", "old", "new"))
     writer.writerows(rows)
-    atomic_write_text(target, stream.getvalue())
+    atomic_write_new_text(target, stream.getvalue())
     return len(rows)
 
 
@@ -169,12 +169,15 @@ def cmd_tags(args: CmdArgs) -> int:
     target = Path(args.target).expanduser() if getattr(args, "target", None) else None
 
     banner(i18n.t("task.title.tags"), not args.apply)
-    files = list(iter_audio(root))
+    skipped_links: list[Path] = []
+    files = list(iter_audio(root, skipped=skipped_links))
     total = len(files)
     message(i18n.t("task.label.folder", value=root))
     if target is not None:
         message(i18n.t("task.label.copy_target", value=target))
     message(i18n.t("task.label.files", value=total))
+    for path in skipped_links:
+        message(i18n.t("task.skip.symlink", name=path.name))
     message()
 
     copied = 0
@@ -272,6 +275,9 @@ def cmd_tags(args: CmdArgs) -> int:
     if diff_csv_path is not None:
         try:
             rows = _write_diff_csv(diff_groups, diff_csv_path)
+        except FileExistsError:
+            message(i18n.t("task.diff.csv_exists", path=diff_csv_path))
+            return 2
         except OSError as error:
             message(i18n.t("task.diff.csv_error", path=diff_csv_path, error=error))
             return 2

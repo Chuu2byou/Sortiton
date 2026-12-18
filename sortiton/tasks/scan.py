@@ -23,10 +23,13 @@ def cmd_scan(args: CmdArgs) -> int:
 
     try:
         files: list[Path] = []
-        for path in iter_audio(root):
+        skipped_links: list[Path] = []
+        for path in iter_audio(root, skipped=skipped_links):
             cancel.check()
             files.append(path)
         total = len(files)
+        for path in skipped_links:
+            message(i18n.t("task.skip.symlink", name=path.name))
         unreadable: list[Path] = []
         tags_list = probe_many(files,
                                report=lambda i, name: progress(i, total, name),

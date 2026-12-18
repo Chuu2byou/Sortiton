@@ -104,6 +104,8 @@ EN: dict[str, str] = {
     "fixes.row_error": "  line {line}: rejected - {reason}",
     "fixes.error.csv": "  ERROR: CSV file not found: {path}",
     "fixes.error.read": "  ERROR: cannot read {path}: {error}",
+    "fixes.error.encoding": ("  ERROR: {path} is not UTF-8 encoded "
+                             "(e.g. Windows-1252); please save it as UTF-8."),
     "fixes.error.no_rows": "  ERROR: no usable rows in {path}.",
     "fixes.error.columns": "expected 4 columns (path;field;old;new), found {count}",
     "fixes.error.path": "missing path",
@@ -403,6 +405,8 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "task.diff.none": "  No tag changes.",
     "task.diff.csv": "  Diff CSV: {path} ({count} row(s))",
     "task.diff.csv_error": "  ERROR: Could not write the diff CSV ({path}): {error}",
+    "task.diff.csv_exists": ("  ERROR: Conflict: diff CSV target already exists, "
+                             "nothing written ({path})"),
     "task.label.mode": "  Mode    : {value}",
     "task.title.tags": "MUSIC - TAG CLEANUP",
     "task.title.rename": "MUSIC - RENAME (tags -> file name)",
@@ -417,6 +421,7 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "task.ok": "  OK: {name}",
     "task.error.file": "  ERROR '{name}': {error}",
     "task.error.unreadable": "  SKIPPED (no reader could read it): {name}",
+    "task.skip.symlink": "  SKIPPED (symbolic link, left unchanged): {name}",
     "task.progress.backup": "backing up …",
     "task.backup.done": "  Backup of {count} file(s): {path}",
     "task.backup.failed": "  Backup folder could not be created ({path}): {error}",
@@ -867,6 +872,7 @@ vocaloid = Vocaloid
     "restore.skip.unknown": "  skipped (cannot be undone): {op}",
     "restore.skip.changed": "  skipped (changed since the run: {fields}): {name}",
     "restore.skip.modified": "  kept (the copy differs from the original): {name}",
+    "restore.skip.replaced": "  skipped (the file was replaced since the run): {name}",
     "restore.list.title": "  Journals in the log folder: {count}",
     "restore.list.none": "  No journals yet ({path}).",
     "restore.list.empty": "no changes",

@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from datetime import datetime
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
 
 from . import config, i18n
 from .cancel import NO_CANCEL, Cancelled
@@ -13,7 +19,43 @@ from .output import message, progress
 
 _COMPLETE = ".complete"
 _INCOMPLETE = ".incomplete"
+_LOCK = ".lock"
 _FAILED_DIR = "failed"
+
+
+def _try_lock(folder: Path):
+    """Exclusive non-blocking lock for a backup folder; ``None`` when active.
+
+    The lock is held through an open file descriptor, so the operating system
+    releases it automatically when the process dies.  A folder whose lock can
+    be taken is therefore provably orphaned and may be cleaned up.
+    """
+    if fcntl is None:
+        return True
+    try:
+        descriptor = os.open(folder / _LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        return None
+    return descriptor
+
+
+def _unlock(handle) -> None:
+    if handle is None or handle is True:
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(handle)
+    except OSError:
+        pass
 
 
 def _backup_root() -> Path:
@@ -75,8 +117,20 @@ def prune_backups(keep: int = config.BACKUP_KEEP) -> None:
             (folder / _INCOMPLETE).unlink(missing_ok=True)
             complete.append(folder)
         elif (folder / _INCOMPLETE).is_file():
-            _retire_incomplete(folder)
+            # Only a folder outside any active backup may be retired; a
+            # running backup holds the lock for its whole copy phase.
+            lock = _try_lock(folder)
+            if lock is None:
+                continue
+            try:
+                _retire_incomplete(folder)
+            finally:
+                _unlock(lock)
         else:
+            lock = _try_lock(folder)
+            if lock is None:
+                continue
+            _unlock(lock)
             complete.append(folder)
 
     complete.sort(key=_mtime, reverse=True)
@@ -147,58 +201,65 @@ def backup_files(root: Path, paths: list[Path], cancel=None) -> Path | None:
                        error=i18n.t("file.error.no_free_name", path=backup_root)))
         return None
 
-    try:
-        (folder / _INCOMPLETE).write_text("incomplete\n", encoding="utf-8")
-    except OSError as error:
-        message(i18n.t("task.backup.failed", path=folder, error=error))
-        _retire_incomplete(folder)
+    lock = _try_lock(folder)
+    if lock is None:
+        message(i18n.t("task.backup.failed", path=folder, error="locked"))
         return None
+    try:
+        try:
+            (folder / _INCOMPLETE).write_text("incomplete\n", encoding="utf-8")
+        except OSError as error:
+            message(i18n.t("task.backup.failed", path=folder, error=error))
+            _retire_incomplete(folder)
+            return None
 
-    copied = 0
-    failed = False
-    used: set[str] = set()
-    for index, path in enumerate(paths, start=1):
+        copied = 0
+        failed = False
+        used: set[str] = set()
+        for index, path in enumerate(paths, start=1):
+            try:
+                cancel.check()
+                target = folder / _relative_target(root, path, used)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                copy_new(path, target)
+                copied += 1
+            except Cancelled:
+                retired = _retire_incomplete(folder)
+                message(i18n.t("task.backup.incomplete", path=retired))
+                prune_backups()
+                raise
+            except OSError as error:
+                failed = True
+                message(i18n.t("task.backup.file_error", name=path.name, error=error))
+            progress(index, len(paths), i18n.t("task.progress.backup"))
+
+        if failed:
+            retired = _retire_incomplete(folder)
+            message(i18n.t("task.backup.incomplete", path=retired))
+            prune_backups()
+            return None
+
         try:
             cancel.check()
-            target = folder / _relative_target(root, path, used)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            copy_new(path, target)
-            copied += 1
+            (folder / _COMPLETE).write_text("complete\n", encoding="utf-8")
         except Cancelled:
             retired = _retire_incomplete(folder)
             message(i18n.t("task.backup.incomplete", path=retired))
             prune_backups()
             raise
         except OSError as error:
-            failed = True
-            message(i18n.t("task.backup.file_error", name=path.name, error=error))
-        progress(index, len(paths), i18n.t("task.progress.backup"))
+            message(i18n.t("task.backup.failed", path=folder, error=error))
+            retired = _retire_incomplete(folder)
+            message(i18n.t("task.backup.incomplete", path=retired))
+            prune_backups()
+            return None
+        try:
+            (folder / _INCOMPLETE).unlink()
+        except OSError:
+            pass
 
-    if failed:
-        retired = _retire_incomplete(folder)
-        message(i18n.t("task.backup.incomplete", path=retired))
+        message(i18n.t("task.backup.done", count=copied, path=folder))
         prune_backups()
-        return None
-
-    try:
-        cancel.check()
-        (folder / _COMPLETE).write_text("complete\n", encoding="utf-8")
-    except Cancelled:
-        retired = _retire_incomplete(folder)
-        message(i18n.t("task.backup.incomplete", path=retired))
-        prune_backups()
-        raise
-    except OSError as error:
-        message(i18n.t("task.backup.failed", path=folder, error=error))
-        retired = _retire_incomplete(folder)
-        message(i18n.t("task.backup.incomplete", path=retired))
-        prune_backups()
-        return None
-    try:
-        (folder / _INCOMPLETE).unlink()
-    except OSError:
-        pass
-
-    message(i18n.t("task.backup.done", count=copied, path=folder))
-    prune_backups()
-    return folder
+        return folder
+    finally:
+        _unlock(lock)
