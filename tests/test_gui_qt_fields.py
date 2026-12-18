@@ -16,7 +16,7 @@ os.environ.setdefault("SORTITON_NO_WINDOW_STATE", "1")
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QDir, QMimeData, QPointF, QUrl, Qt  # noqa: E402
+from PySide6.QtCore import QDir, QMimeData, QPoint, QPointF, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
@@ -27,6 +27,7 @@ from sortiton.gui_qt.fields import PathEdit, link_label  # noqa: E402
 from test_gui_qt import qt_app  # noqa: E402,F401  # pylint: disable=unused-import
 
 
+_ENTER_POSITION = QPoint(5, 5)
 _POSITION = QPointF(5, 5)
 
 
@@ -49,7 +50,7 @@ class _Drag:
 
     def enter(self, field: PathEdit) -> QDragEnterEvent:
         """The drag entering the field."""
-        event = QDragEnterEvent(_POSITION, self.actions, self.mime,
+        event = QDragEnterEvent(_ENTER_POSITION, self.actions, self.mime,
                                 Qt.MouseButton.LeftButton,
                                 Qt.KeyboardModifier.NoModifier)
         QApplication.sendEvent(field, event)

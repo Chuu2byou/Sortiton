@@ -940,3 +940,146 @@ def test_runner_reports_cancelled_as_130(qt_app, tmp_path):
     qt_app.processEvents()
     assert results == [130], results
     runner.deleteLater()
+
+
+class _FakeCheckBox:
+    """Minimal check box for dialog tests without a real modal widget."""
+
+    def __init__(self, _text: str = "") -> None:
+        self._checked = False
+
+    def setChecked(self, checked: bool) -> None:
+        self._checked = bool(checked)
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+
+def _fake_message_box(on_exec):
+    """A QMessageBox stand-in that runs ``on_exec(box)`` and returns its value."""
+    class _Button:
+        def setText(self, _text: str) -> None:
+            pass
+
+    class _MessageBox:
+        class Icon:
+            Question = "question"
+
+        class StandardButton:
+            Ok = 1
+            Cancel = 0
+
+        def __init__(self, _parent=None) -> None:
+            self._checkbox = None
+
+        def setIcon(self, _icon) -> None:
+            pass
+
+        def setWindowTitle(self, _title: str) -> None:
+            pass
+
+        def setText(self, _text: str) -> None:
+            pass
+
+        def setInformativeText(self, _text: str) -> None:
+            pass
+
+        def setStandardButtons(self, _buttons) -> None:
+            pass
+
+        def button(self, _which) -> "_Button":
+            return _Button()
+
+        def setCheckBox(self, box) -> None:
+            self._checkbox = box
+
+        def checkBox(self):
+            return self._checkbox
+
+        def exec(self) -> int:
+            return on_exec(self)
+
+    return _MessageBox
+
+
+def test_tools_backup_checkbox_applies_to_the_same_run_both_directions(
+        qt_app, window, tmp_path) -> None:
+    """The backup value confirmed in the dialog reaches the job arguments."""
+    import unittest.mock as mock
+    from sortiton.gui_qt import window as window_module
+    from _support import check
+
+    root = tmp_path / "music"
+    root.mkdir()
+    csv_file = root / "fixes.csv"
+    csv_file.write_text("path;field;old;new\n", encoding="utf-8")
+    page = window._tools_page
+    page.set_feature("fixes")
+    page._fields["fixes"]["root"].write(str(root))
+    page._fields["fixes"]["file"].write(str(csv_file))
+
+    started: list[object] = []
+    with mock.patch.object(window, "_preview_allowed", return_value=True), \
+            mock.patch.object(window, "_start",
+                              side_effect=lambda _page, _desc, _fn, args, *_rest:
+                              started.append(args)), \
+            mock.patch.object(window_module.settings, "save_backup"), \
+            mock.patch.object(window_module, "QCheckBox", _FakeCheckBox):
+        for toggled in (False, True):
+            window._backup = not toggled
+
+            def confirm(box, wanted=toggled):
+                checkbox = box.checkBox()
+                if checkbox is not None:
+                    checkbox.setChecked(wanted)
+                return box.StandardButton.Ok
+
+            fake_box = _fake_message_box(confirm)
+            with mock.patch.object(window_module, "QMessageBox", fake_box):
+                window._run_tools(True)
+
+            check(f"the job receives backup={toggled}",
+                  bool(getattr(started[-1], "backup")) is toggled,
+                  str(vars(started[-1])))
+            check(f"the stored switch becomes {toggled}",
+                  window._backup is toggled, str(window._backup))
+            check("the run reached the runner",
+                  len(started) == (1 if toggled is False else 2), str(len(started)))
+
+
+def test_tools_write_aborts_when_csv_changes_during_confirmation(
+        qt_app, window, tmp_path) -> None:
+    """A CSV edited while the dialog is open needs a fresh preview."""
+    import unittest.mock as mock
+    from sortiton.gui_qt import window as window_module
+    from _support import check
+
+    root = tmp_path / "music"
+    root.mkdir()
+    csv_file = root / "fixes.csv"
+    csv_file.write_text("path;field;old;new\n", encoding="utf-8")
+    page = window._tools_page
+    page.set_feature("fixes")
+    page._fields["fixes"]["root"].write(str(root))
+    page._fields["fixes"]["file"].write(str(csv_file))
+    window._plans["tools"] = {"signature": window._signature("tools")}
+
+    started: list[object] = []
+    warnings: list[str] = []
+    with mock.patch.object(window, "_start", side_effect=lambda *args: started.append(args)), \
+            mock.patch.object(window, "_warn",
+                              side_effect=lambda title, _text: warnings.append(title)), \
+            mock.patch.object(window_module, "QCheckBox", _FakeCheckBox):
+        def confirm(box):
+            csv_file.write_text("path;field;old;new\nnew content row\n",
+                                encoding="utf-8")
+            return box.StandardButton.Ok
+
+        fake_box = _fake_message_box(confirm)
+        with mock.patch.object(window_module, "QMessageBox", fake_box):
+            window._run_tools(True)
+
+    check("nothing is executed with the stale plan", not started, str(started))
+    check("the stale preview is reported", bool(warnings), str(warnings))
+    check("the preview is marked stale again",
+          not window._preview_ready("tools"))

@@ -1182,8 +1182,10 @@ class MainWindow(QMainWindow):
             return
         page = core_page(page_key)
         widgets = self._pages[page_key]
-        source = widgets["source"].text().strip()
-        target = widgets["target"].text().strip()
+        source = widgets["source"].text()
+        target = widgets["target"].text()
+        if not target.strip():
+            target = ""
         move = bool(page.show_mode and widgets["mode"].currentData() == "move")
         if not self._core_paths_ok(page_key, source, target, move):
             return
@@ -1192,6 +1194,11 @@ class MainWindow(QMainWindow):
         if execute and not self._preview_allowed(page_key):
             return
         if execute and not self._confirm_write(page_key, target, pattern):
+            return
+        if execute and not self._preview_allowed(page_key):
+            # The dialog blocked the event loop; the inputs or the files on
+            # disk may have changed since the preview was shown.
+            self._render_preview(page_key)
             return
 
         source_option = next(option.name for option in page.options
@@ -1267,6 +1274,12 @@ class MainWindow(QMainWindow):
             if not self._preview_allowed("tools"):
                 return
             if not self._confirm_tool_write(feature):
+                return
+            if any(option.name == "backup" for option in feature.options):
+                # The confirmation dialog may have changed the backup switch.
+                values["backup"] = self._backup
+            if not self._preview_allowed("tools"):
+                self._render_preview("tools")
                 return
 
         args = SimpleNamespace(**values)
