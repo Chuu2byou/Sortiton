@@ -4,7 +4,7 @@ Du bekommst den Tag-Export meines Musikordners:
 - `01_zusammenfassung.md` - Zusammenfassung und Statistik
 - `02_auffaelligkeiten.md` - automatisch gefundene Auffälligkeiten
 - `03_duplikate.md` - Audio-Fingerprint-Duplikate (falls vorhanden)
-- `tracks_part*.tsv` - eine Zeile pro Datei (tab-getrennt): `path`, `artist`, `albumartist`, `album`, `title`, `track`, `disc`, `year`, `genre`, `sek`, `kbps`, `codec`, `cover`
+- `tracks_part01.tsv`, `tracks_part02.tsv`, `tracks_part03.tsv` - eine Zeile pro Datei (tab-getrennt): `path`, `artist`, `albumartist`, `album`, `title`, `track`, `disc`, `year`, `genre`, `sek`, `kbps`, `codec`, `cover`
   (`path` ist relativ zum Musikordner, `sek` = Dauer in Sekunden, `cover` = j/n;
   mehrere Werte in einem Tag sind mit " | " getrennt)
 - `alle_tags.jsonl` - alle Tags jeder Datei, ein JSON-Objekt pro Zeile (nur mit `--jsonl`)

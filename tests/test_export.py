@@ -789,18 +789,21 @@ def test_export_manifest_is_atomic_and_reports_commit() -> None:
         writer = export_feature._Output(out)
         writer.write("01_zusammenfassung.md", "neu\n")
         writer.write("tracks_part01.tsv", "neu\n")
-        check("an owned report is replaced atomically",
-              old_report.read_text(encoding="utf-8") == "neu\n")
+        check("the old report stays until commit",
+              old_report.read_text(encoding="utf-8") == "alt\n")
         check("stale reports survive until commit", stale.is_file())
         during = json.loads(manifest.read_text(encoding="utf-8"))["files"]
-        check("the manifest lists old and new files while writing",
-              set(during) == {"01_zusammenfassung.md", "tracks_part99.tsv",
-                              "tracks_part01.tsv"}, str(during))
+        check("the manifest is untouched while staging",
+              during == ["01_zusammenfassung.md", "tracks_part99.tsv"], str(during))
         writer.commit()
+        check("commit replaces the owned report atomically",
+              old_report.read_text(encoding="utf-8") == "neu\n")
         check("commit removes superseded reports", not stale.exists())
         check("commit writes the final manifest in claim order",
               json.loads(manifest.read_text(encoding="utf-8"))["files"]
               == ["01_zusammenfassung.md", "tracks_part01.tsv"])
+        check("the staging folder is removed after commit",
+              not list(out.glob(".sortiton-stage-*")), str(list(out.iterdir())))
 
 
 def test_fingerprint_cache_rejects_invalid_entries() -> None:
@@ -932,3 +935,138 @@ def test_export_rejects_blank_folder_without_using_cwd(tmp_path) -> None:
     check("blank folder returns input error", rc == 2, str(rc))
     check("canonical_path is not called", not canonical.called)
     check("an error is printed", bool(messages), str(messages))
+
+
+@pytest.mark.slow
+def test_failed_followup_export_keeps_the_previous_report_complete() -> None:
+    """A write error in the second export leaves every old file untouched."""
+    import unittest.mock as mock
+
+    from sortiton.features.export import cmd_export, report
+
+    if not _reader_available():
+        pytest.skip("no tag reader available")
+    fixture = _library()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out"
+        with mock.patch("sortiton.output.message"):
+            first = cmd_export(_export_args(fixture, out, chunk_chars=1500,
+                                            examples=5, report_lang="en"))
+        check("the first export works", first == 0, str(first))
+        before = {path.name: path.read_bytes() for path in out.iterdir()
+                  if not path.name.startswith(".")}
+        manifest_before = (out / MANIFEST).read_bytes()
+
+        def broken(*_args, **_kwargs):
+            raise OSError("simulierter Schreibfehler")
+
+        with mock.patch.object(report, "write_chunks", broken), \
+                mock.patch("sortiton.output.message"):
+            second = cmd_export(_export_args(fixture, out, chunk_chars=1500,
+                                             examples=5, report_lang="de"))
+
+        check("the second export fails with 2", second == 2, str(second))
+        after = {path.name: path.read_bytes() for path in out.iterdir()
+                 if not path.name.startswith(".")}
+        check("the old report and prompt are byte-identical", after == before,
+              f"{sorted(after)} != {sorted(before)}")
+        check("the old manifest is untouched", (out / MANIFEST).read_bytes()
+              == manifest_before)
+        check("no staging folder is left behind",
+              not list(out.glob(".sortiton-stage-*")), str(list(out.iterdir())))
+
+
+@pytest.mark.slow
+def test_export_refuses_a_foreign_manifest_file() -> None:
+    """A foreign ``.sortiton-export.json`` is never replaced."""
+    import unittest.mock as mock
+
+    from sortiton.features.export import cmd_export
+
+    if not _reader_available():
+        pytest.skip("no tag reader available")
+    fixture = _library()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out"
+        out.mkdir()
+        foreign = out / MANIFEST
+        foreign.write_text("meine eigene Datei\n", encoding="utf-8")
+        with mock.patch("sortiton.output.message"):
+            rc = cmd_export(_export_args(fixture, out, chunk_chars=1500, examples=5))
+        check("the export treats it as a conflict", rc == 2, str(rc))
+        check("the foreign file is unchanged",
+              foreign.read_text(encoding="utf-8") == "meine eigene Datei\n")
+        check("no report was written",
+              sorted(path.name for path in out.iterdir()) == [MANIFEST],
+              str(sorted(path.name for path in out.iterdir())))
+
+
+def test_write_chunks_respects_limit_and_isolates_an_overlong_row() -> None:
+    """Large folders are split; header counts; one huge row gets its own chunk."""
+    from sortiton.features.export.report import TSV_HEAD, write_chunks
+
+    def record(path: str, title: str) -> dict:
+        return {"path": path, "artist": "Artist", "albumartist": "",
+                "album": "Album", "title": title, "track": "1", "disc": "",
+                "year": "2024", "genre": "Rock", "dur": 3, "kbps": 128,
+                "codec": "MP3", "cover": False}
+
+    recs = [record(f"One/Album/{index:02d} - Track.flac", f"Track {index}")
+            for index in range(1, 42)]
+    written: dict[str, str] = {}
+
+    def capture(name: str, text: str) -> str:
+        written[name] = text
+        return name
+
+    names = write_chunks(recs, capture, 1000)
+    check("the folder is split into several parts", len(names) > 1, str(names))
+    for name in names:
+        check(f"the part stays within the limit ({name})",
+              len(written[name]) <= 1000, str(len(written[name])))
+    rows = sum(len(written[name].splitlines()) - 1 for name in names)
+    check("every row is present", rows == 41, str(rows))
+    check("the header is in every part",
+          all(written[name].startswith("\t".join(TSV_HEAD)) for name in names))
+
+    huge = record("One/Album/huge.flac", "X" * 1200)
+    solo: dict[str, str] = {}
+    names = write_chunks([record("One/Album/a.flac", "A"), huge,
+                          record("One/Album/b.flac", "B")],
+                         lambda name, text: (solo.__setitem__(name, text), name)[1],
+                         1000)
+    overlong = [text for text in solo.values() if "X" * 1200 in text]
+    check("the overlong row is in exactly one chunk", len(overlong) == 1, str(solo))
+    check("its chunk contains only that row",
+          len(overlong[0].splitlines()) == 2, str(overlong[0].splitlines()))
+
+
+@pytest.mark.slow
+def test_export_prompt_names_only_the_generated_tsv_files() -> None:
+    """A foreign ``tracks_part01.tsv`` is preserved and never named in the prompt."""
+    import unittest.mock as mock
+
+    from sortiton.features.export import cmd_export
+
+    if not _reader_available():
+        pytest.skip("no tag reader available")
+    fixture = _library()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out"
+        out.mkdir()
+        foreign = out / "tracks_part01.tsv"
+        foreign.write_bytes(b"fremd\n")
+        with mock.patch("sortiton.output.message"):
+            rc = cmd_export(_export_args(fixture, out, chunk_chars=1500, examples=5))
+        check("the export works", rc == 0, str(rc))
+        check("the foreign TSV survives", foreign.read_bytes() == b"fremd\n")
+        prompt = (out / "00_prompt.md").read_text(encoding="utf-8")
+        generated = sorted(path.name for path in out.glob("tracks_part[0-9]*.tsv")
+                           if path.name != foreign.name)
+        check("the export generated TSVs", len(generated) >= 2, str(generated))
+        check("the prompt has no TSV wildcard",
+              "tracks_part*" not in prompt, prompt[:400])
+        for name in generated:
+            check(f"the prompt names {name}", f"`{name}`" in prompt, prompt[:400])
+        check("the prompt does not name the foreign file",
+              "`tracks_part01.tsv`" not in prompt, prompt[:400])

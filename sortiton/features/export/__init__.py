@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import shutil
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -34,21 +37,27 @@ def _valid_name(name: object) -> str | None:
     return name
 
 
-def _read_manifest(outdir: Path) -> list[str]:
-    """Names listed in the old manifest; empty if it is missing or invalid.
+def _read_manifest(outdir: Path) -> list[str] | None:
+    """Names listed in the old manifest.
 
-    Only a fully readable manifest containing a list of names proves ownership;
-    otherwise, nothing is deleted.
+    ``[]`` when there is no manifest yet, ``None`` when a file exists that is
+    not a readable Sortiton manifest.  Only a proven manifest counts as
+    ownership; a foreign file at that path must never be replaced.
     """
+    path = outdir / MANIFEST_NAME
+    if not path.exists() and not path.is_symlink():
+        return []
+    if path.is_symlink():
+        return None
     try:
-        data = json.loads((outdir / MANIFEST_NAME).read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
+        return None
     if not isinstance(data, dict):
-        return []
+        return None
     listed = data.get("files")
     if not isinstance(listed, list):
-        return []
+        return None
     names: list[str] = []
     for item in listed:
         name = _valid_name(item)
@@ -74,57 +83,96 @@ class _Output:
     name already exists and is not ours, choose a free name (`` (2)``) so the
     promise that nothing is overwritten also holds for a user-selected folder.
 
-    Record the name in the manifest *before* writing: if the run stops midway,
-    the partial file is treated as ours and cleaned up next time instead of
-    being left behind as an unknown file. Old reports stay on disk until
-    :meth:`commit` succeeds, so a failed run never destroys the previous
-    report.
+    Everything is written into a staging folder first. Only :meth:`commit`
+    moves the finished files into the output folder and removes superseded
+    reports, so a failed run leaves the previous report complete on disk.
     """
 
     def __init__(self, outdir: Path) -> None:
         self.outdir = outdir
         self.names: list[str] = []
-        self._previous = _read_manifest(outdir)
+        previous = _read_manifest(outdir)
+        self._foreign_manifest = previous is None
+        self._previous = previous or []
         self._owned = set(self._previous)
+        self._claimed: list[str] = []
+        self._staged: dict[str, Path] = {}
+        self._stage_dir = Path(tempfile.mkdtemp(
+            dir=outdir, prefix=".sortiton-stage-"))
+        self._committed = False
 
-    def _manifest_names(self) -> list[str]:
-        """Names that belong to Sortiton right now: new files plus old ones."""
-        leftovers = [name for name in self._previous if name not in self.names]
-        return [*self.names, *leftovers]
+    def discard(self) -> None:
+        """Drop the staging folder of an aborted run; never touch the reports."""
+        if self._committed:
+            return
+        shutil.rmtree(self._stage_dir, ignore_errors=True)
 
     def _claim(self, name: str) -> Path:
-        """Return the target path for ``name``, choosing `` (2)`` if needed."""
-        if name in self.names:
-            return self.outdir / name
+        """Return the staged path for ``name``, choosing a free final name."""
+        if name in self._staged:
+            return self._staged[name]
         if name in self._owned:
-            path = self.outdir / name
+            final = self.outdir / name
         else:
-            path = free_path(self.outdir / name)
-        self.names.append(path.name)
-        self._owned.add(path.name)
-        _write_manifest(self.outdir, self._manifest_names())
-        return path
+            final = free_path(self.outdir / name)
+        staged = self._stage_dir / final.name
+        self._claimed.append(name)
+        self._staged[name] = staged
+        self.names.append(final.name)
+        self._owned.add(final.name)
+        return staged
 
     def write(self, name: str, text: str) -> str:
-        """Write ``text`` atomically and return the name actually used."""
+        """Write ``text`` into the staging folder; return the name used."""
         path = self._claim(name)
         atomic_write_text(path, text)
         return path.name
 
     def open(self, name: str):
-        """Open ``name`` for writing (for line-by-line output)."""
+        """Open ``name`` in the staging folder for line-by-line output."""
         return self._claim(name).open("w", encoding="utf-8")
 
     def commit(self) -> None:
-        """Remove superseded reports and store the final manifest."""
+        """Move the staged reports into place and store the final manifest."""
+        if self._foreign_manifest:
+            raise OSError("foreign manifest")
+        backup_dir = self._stage_dir / ".old"
+        backup_dir.mkdir(exist_ok=True)
+        placed: list[Path] = []
+        saved: list[tuple[Path, Path]] = []
+        try:
+            for name in self.names:
+                staged = self._staged.get(name) or next(
+                    path for key, path in self._staged.items()
+                    if path.name == name)
+                target = self.outdir / name
+                if target.exists():
+                    saved_target = backup_dir / name
+                    os.replace(target, saved_target)
+                    saved.append((target, saved_target))
+                os.replace(staged, target)
+                placed.append(target)
+        except BaseException:
+            for target in placed:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            for target, saved_target in saved:
+                try:
+                    os.replace(saved_target, target)
+                except OSError:
+                    pass
+            raise
         for name in self._previous:
-            if name in self.names:
-                continue
-            try:
-                (self.outdir / name).unlink(missing_ok=True)
-            except OSError:
-                pass
+            if name not in self.names:
+                try:
+                    (self.outdir / name).unlink(missing_ok=True)
+                except OSError:
+                    pass
         _write_manifest(self.outdir, self.names)
+        self._committed = True
+        shutil.rmtree(self._stage_dir, ignore_errors=True)
 
 
 def cmd_export(args: CmdArgs) -> int:
@@ -166,8 +214,8 @@ def cmd_export(args: CmdArgs) -> int:
         output.message(external.format_missing(lacking))
         return 2
 
-    folder_text = str(args.folder or "").strip()
-    if not folder_text:
+    folder_text = "" if args.folder is None else str(args.folder)
+    if not folder_text.strip():
         output.message(i18n.t("task.error.folder", path=args.folder or ""))
         return 2
     try:
@@ -199,6 +247,12 @@ def cmd_export(args: CmdArgs) -> int:
         output.message(i18n.t("export.error.outdir", path=fallback, error=error))
         return 2
 
+    if _read_manifest(outdir) is None:
+        output.message(i18n.t("export.error.manifest_conflict",
+                              path=outdir / MANIFEST_NAME))
+        return 2
+
+    out: _Output | None = None
     try:
         recs = reader.scan(root, args.threads, cancel)
         if not recs:
@@ -231,7 +285,7 @@ def cmd_export(args: CmdArgs) -> int:
 
         report.write_report(sections, out.write)
         parts = report.write_chunks(recs, out.write, args.chunk_chars)
-        out.write("00_prompt.md", report.prompt_text(lang, len(recs), len(parts),
+        out.write("00_prompt.md", report.prompt_text(lang, len(recs), parts,
                                                      rules.active_rules_text(lang=lang)))
         if args.jsonl:
             for rec in recs:
@@ -248,6 +302,9 @@ def cmd_export(args: CmdArgs) -> int:
     except OSError as error:
         output.message(i18n.t("export.error.write", path=outdir, error=error))
         return 2
+    finally:
+        if out is not None:
+            out.discard()
 
     errors = sum(1 for rec in recs if rec["error"])
     output.message(i18n.t("export.done", files=len(recs), outdir=str(outdir.resolve())))

@@ -89,6 +89,8 @@ EN: dict[str, str] = {
     "export.error.outdir": "  ERROR: cannot create the output folder {path}: {error}",
     "export.error.no_files": "  ERROR: no audio files found.",
     "export.error.write": "  ERROR: cannot write into {path}: {error}",
+    "export.error.manifest_conflict": ("  ERROR: {path} does not belong to Sortiton "
+                                       "and is left unchanged."),
     "cli.export.report_lang": "report language (default: the interface language)",
     "export.fp.progress": "computing …",
 
@@ -296,7 +298,7 @@ You get the tag export of my music folder:
 - `01_zusammenfassung.md` - summary and statistics
 - `02_auffaelligkeiten.md` - automatically found anomalies
 - `03_duplikate.md` - audio fingerprint duplicates (if present)
-- `tracks_part*.tsv` - one line per file (tab separated): {cols}
+- {part_files} - one line per file (tab separated): {cols}
   (`path` is relative to the music folder, `sek` = duration in seconds, `cover` = j/n;
   several values of one tag are separated by " | ")
 - `alle_tags.jsonl` - every tag of every file, one JSON object per line (only with `--jsonl`)

@@ -91,6 +91,8 @@ DE: dict[str, str] = {
     "export.error.outdir": "  FEHLER: Ausgabeordner {path} lässt sich nicht anlegen: {error}",
     "export.error.no_files": "  FEHLER: Keine Audiodateien gefunden.",
     "export.error.write": "  FEHLER: Schreiben in {path} nicht möglich: {error}",
+    "export.error.manifest_conflict": ("  FEHLER: {path} gehört nicht zu Sortiton "
+                                       "und bleibt unverändert."),
     "cli.export.report_lang": "Sprache der Berichte (Standard: wie die Oberfläche)",
     "export.fp.progress": "berechnen …",
 
@@ -309,7 +311,7 @@ Du bekommst den Tag-Export meines Musikordners:
 - `01_zusammenfassung.md` - Zusammenfassung und Statistik
 - `02_auffaelligkeiten.md` - automatisch gefundene Auffälligkeiten
 - `03_duplikate.md` - Audio-Fingerprint-Duplikate (falls vorhanden)
-- `tracks_part*.tsv` - eine Zeile pro Datei (tab-getrennt): {cols}
+- {part_files} - eine Zeile pro Datei (tab-getrennt): {cols}
   (`path` ist relativ zum Musikordner, `sek` = Dauer in Sekunden, `cover` = j/n;
   mehrere Werte in einem Tag sind mit " | " getrennt)
 - `alle_tags.jsonl` - alle Tags jeder Datei, ein JSON-Objekt pro Zeile (nur mit `--jsonl`)

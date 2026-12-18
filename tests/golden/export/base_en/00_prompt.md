@@ -4,7 +4,7 @@ You get the tag export of my music folder:
 - `01_zusammenfassung.md` - summary and statistics
 - `02_auffaelligkeiten.md` - automatically found anomalies
 - `03_duplikate.md` - audio fingerprint duplicates (if present)
-- `tracks_part*.tsv` - one line per file (tab separated): `path`, `artist`, `albumartist`, `album`, `title`, `track`, `disc`, `year`, `genre`, `sek`, `kbps`, `codec`, `cover`
+- `tracks_part01.tsv`, `tracks_part02.tsv`, `tracks_part03.tsv` - one line per file (tab separated): `path`, `artist`, `albumartist`, `album`, `title`, `track`, `disc`, `year`, `genre`, `sek`, `kbps`, `codec`, `cover`
   (`path` is relative to the music folder, `sek` = duration in seconds, `cover` = j/n;
   several values of one tag are separated by " | ")
 - `alle_tags.jsonl` - every tag of every file, one JSON object per line (only with `--jsonl`)
