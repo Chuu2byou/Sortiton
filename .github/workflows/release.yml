@@ -40,7 +40,10 @@ jobs:
         grep -rls 'packages.microsoft.com' /etc/apt/sources.list.d/ \
           | sudo xargs -r rm -f
         sudo apt-get update -o Acquire::Retries=3
-        sudo apt-get install -y ffmpeg xvfb
+        sudo apt-get install -y ffmpeg xvfb libegl1 libgl1 libxkbcommon-x11-0 \
+          libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+          libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xkb1 \
+          libdbus-1-3 libx11-xcb1
         python -m pip install --upgrade pip
         pip install -r requirements.txt -r requirements-dev.txt
     - name: Check that the tag matches the package version
@@ -90,8 +93,14 @@ jobs:
         xvfb-run -a -s "-screen 0 1400x1000x24" bash -c '
           ./dist/Sortiton/Sortiton & pid=$!
           sleep 8
-          kill -0 "$pid" && { kill "$pid"; exit 0; }
-          wait "$pid" || exit 1'
+          if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid"
+            wait "$pid" 2>/dev/null || true
+            exit 0
+          fi
+          wait "$pid" || true
+          echo "GUI exited before the 8 second smoke test" >&2
+          exit 1'
     # --appimage-extract unpacks without FUSE, so this needs no privileges.
     - name: Unpack the AppImage and start it
       run: |
@@ -99,8 +108,14 @@ jobs:
         xvfb-run -a -s "-screen 0 1400x1000x24" bash -c '
           squashfs-root/AppRun & pid=$!
           sleep 8
-          kill -0 "$pid" && { kill "$pid"; exit 0; }
-          wait "$pid" || exit 1'
+          if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid"
+            wait "$pid" 2>/dev/null || true
+            exit 0
+          fi
+          wait "$pid" || true
+          echo "AppImage exited before the 8 second smoke test" >&2
+          exit 1'
     - name: Write the checksum file
       run: |
         cd dist
