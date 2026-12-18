@@ -283,3 +283,34 @@ def test_ffprobe_command_has_double_dash_and_no_stdin() -> None:
     assert "--" in command
     assert command.index("--") < command.index("-dash.mp3")
     assert kwargs.get("stdin") is subprocess.DEVNULL
+
+
+@pytest.mark.skipif(importlib.util.find_spec("mutagen") is None, reason="mutagen not installed")
+def test_wav_tags_roundtrip_and_missing_value_is_not_success() -> None:
+    """WAV tags are written through ID3, read back and verified."""
+    import subprocess
+
+    from sortiton import tags
+
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = Path(tmp) / "tone.wav"
+        try:
+            built = subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                 "sine=frequency=440:duration=0.2", "-ar", "8000", "-ac", "1",
+                 str(wav)],
+                capture_output=True, check=False)
+        except OSError:
+            pytest.skip("ffmpeg is missing")
+        if built.returncode != 0 or not wav.is_file():
+            pytest.skip("ffmpeg could not build a WAV")
+
+        check("a WAV accepts title and disc", tags.write_tags(
+            wav, {"title": "Titel", "disc": "2"}))
+        info = tags.read_info(wav)
+        check("the WAV title is readable", info.title == ["Titel"], str(info.title))
+        check("the WAV disc is readable", info.disc == ["2"], str(info.disc))
+
+        with mock.patch.object(tags, "_write_mutagen", return_value=True):
+            with pytest.raises(RuntimeError):
+                tags.write_tags(wav, {"title": "Nicht geschrieben"})

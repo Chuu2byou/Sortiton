@@ -98,9 +98,11 @@ def _mutagen_info(path: Path) -> TrackInfo | None:
     try:
         # pylint: disable=import-error,import-outside-toplevel
         import mutagen
+        from mutagen.aiff import AIFF
         from mutagen.asf import ASF
         from mutagen.id3 import ID3
         from mutagen.mp4 import MP4
+        from mutagen.wave import WAVE
 
         handle = mutagen.File(path, easy=False)
         if handle is None:
@@ -110,6 +112,10 @@ def _mutagen_info(path: Path) -> TrackInfo | None:
         _stream_info(info, handle)
         info.has_cover = _mutagen_cover(handle)
         tags = getattr(handle, "tags", None)
+        if isinstance(handle, (WAVE, AIFF)) and not isinstance(tags, ID3):
+            # RIFF/AIFF metadata may live in an INFO chunk mutagen does not
+            # expose; let ffprobe read that instead of reporting empty tags.
+            return None
         if isinstance(tags, ID3):
             _read_id3(info, tags)
         elif isinstance(handle, MP4):
@@ -367,6 +373,24 @@ def probe_many(files: list[Path], report=None, cancel=None,
     return results
 
 
+def _verify_written(path: Path, updates: dict) -> None:
+    """Read the written values back; a missing value is a failure, not success."""
+    info = read_info(path)
+    if info.error:
+        raise RuntimeError(f"tags could not be read back: {path.name}")
+    for key, value in updates.items():
+        if key not in TAG_FIELDS:
+            continue
+        expected = _split_tag_values(key, value)
+        actual = list(getattr(info, key))
+        if key in MULTI_VALUE_FIELDS:
+            actual = [part.strip() for item in actual
+                      for part in item.split(";") if part.strip()]
+        if actual != expected:
+            raise RuntimeError(
+                f"tag '{key}' could not be written: {path.name}")
+
+
 def write_tags(path: Path, updates: dict) -> bool:
     """Write tags: mutagen preferred, otherwise an ffmpeg remux.
 
@@ -374,20 +398,26 @@ def write_tags(path: Path, updates: dict) -> bool:
     including when no writing tool is installed. The return value therefore
     never hides a failure.
     """
+    path = Path(path)
+    wrote = False
     try:
-        if _write_mutagen(path, updates) is not False:
-            return True
+        wrote = _write_mutagen(path, updates) is not False
     except Exception:  # noqa: BLE001 - mutagen may be missing or fail
-        pass
+        wrote = False
+    if wrote:
+        _verify_written(path, updates)
+        return True
     try:
-        if _write_ffmpeg(path, updates) is not False:
-            return True
+        wrote = _write_ffmpeg(path, updates) is not False
     except RuntimeError:
         raise
     except Exception as error:  # noqa: BLE001 - normalize every writer failure
         raise RuntimeError(
-            f"tags could not be written: {Path(path).name}: {error}") from error
-    raise RuntimeError(f"tags could not be written: {Path(path).name}")
+            f"tags could not be written: {path.name}: {error}") from error
+    if wrote:
+        _verify_written(path, updates)
+        return True
+    raise RuntimeError(f"tags could not be written: {path.name}")
 
 
 def _write_mutagen(path: Path, updates: dict) -> bool:
@@ -414,33 +444,39 @@ def _write_mutagen(path: Path, updates: dict) -> bool:
             pass
 
 
+def _split_tag_values(key: str, value: str) -> list[str]:
+    """Split multiple values only for fields that are read the same way.
+
+    ``artist``/``album_artist``/``genre`` are joined with ``"; "`` when read.
+    ``title``/``album``/``year`` are single values, where a semicolon is part
+    of the text and must not create another frame.
+    """
+    if key not in MULTI_VALUE_FIELDS:
+        text = value.strip()
+        return [text] if text else []
+    return [part.strip() for part in value.split(";") if part.strip()]
+
+
 def _write_mutagen_inplace(path: Path, updates: dict) -> bool:
     # pylint: disable=import-error,import-outside-toplevel
     import mutagen
     import mutagen.id3 as id3_module
 
+    from mutagen.aiff import AIFF
     from mutagen.asf import ASF, ASFTags
     from mutagen.id3 import ID3
     from mutagen.mp4 import MP4
+    from mutagen.wave import WAVE
 
-    def values_of(key: str, value: str) -> list[str]:
-        """Split multiple values only for fields that are read the same way.
-
-        ``artist``/``album_artist``/``genre`` are joined with ``"; "`` when
-        read. ``title``/``album``/``year`` are single values, where a semicolon
-        is part of the text and must not create another frame.
-        """
-        if key not in MULTI_VALUE_FIELDS:
-            text = value.strip()
-            return [text] if text else []
-        return [part.strip() for part in value.split(";") if part.strip()]
+    values_of = _split_tag_values
 
     handle = mutagen.File(path, easy=False)
     if handle is None:
         raise RuntimeError(f"Unknown format: {path.name}")
 
     id3_tags = getattr(handle, "tags", None)
-    if isinstance(id3_tags, ID3) or path.suffix.lower() == ".mp3":
+    id3_format = isinstance(handle, (WAVE, AIFF)) or path.suffix.lower() == ".mp3"
+    if isinstance(id3_tags, ID3) or id3_format:
         id3 = id3_tags if isinstance(id3_tags, ID3) else None
         if id3 is None:
             try:
