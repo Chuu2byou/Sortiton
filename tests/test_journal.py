@@ -643,3 +643,199 @@ def test_undo_move_refuses_a_replaced_target(tmp_path) -> None:
     check("the conflict is counted as skipped",
           current_stats("restore").get("skipped") == 1,
           str(current_stats("restore")))
+
+
+def test_journal_intent_is_stored_before_the_change(tmp_path) -> None:
+    """A failing intent stops the change; the source stays untouched."""
+    from sortiton import tasks
+    from sortiton.tasks import rename
+
+    work = tmp_path
+    track = work / "old.mp3"
+    track.write_bytes(b"original")
+    jrn = _open_journal(work, 21)
+    args = SimpleNamespace(folder=str(work), pattern="%title%", apply=True)
+    tags = {"artist": "A", "album_artist": "", "album": "", "title": "new",
+            "genre": "", "track": "", "disc": "", "year": ""}
+
+    with mock.patch.object(rename, "probe_many", return_value=[tags]), \
+            mock.patch.object(journal, "begin",
+                              side_effect=journal.JournalWriteError("disk full")):
+        rc = tasks.cmd_rename(args)
+    journal.close()
+
+    check("the run reports the failure", rc == 1, str(rc))
+    check("the source is unchanged", track.read_bytes() == b"original")
+    check("no target was created", not (work / "new.mp3").exists())
+    events = list(journal.read_journal(jrn))
+    check("no completed change was recorded",
+          not [event for event in events if event.get("status") == "ok"],
+          str(events))
+
+
+def test_journal_completion_failure_stops_the_run(tmp_path) -> None:
+    """A change whose completion cannot be stored is reported, never as success."""
+    from sortiton import tasks
+    from sortiton.tasks import rename
+
+    work = tmp_path
+    first = work / "one.mp3"
+    second = work / "two.mp3"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    jrn = _open_journal(work, 22)
+    args = SimpleNamespace(folder=str(work), pattern="%title%", apply=True)
+    tags = [{"artist": "A", "album_artist": "", "album": "", "title": "first",
+             "genre": "", "track": "", "disc": "", "year": ""},
+            {"artist": "A", "album_artist": "", "album": "", "title": "second",
+             "genre": "", "track": "", "disc": "", "year": ""}]
+
+    with mock.patch.object(rename, "probe_many", return_value=tags), \
+            mock.patch.object(journal, "complete",
+                              side_effect=journal.JournalCompletionError("disk full")):
+        rc = tasks.cmd_rename(args)
+    journal.close()
+
+    check("the run does not report success", rc == 1, str(rc))
+    events = list(journal.read_journal(jrn))
+    intents = [event for event in events if event.get("status") == journal.INTENT]
+    check("the intent stays visible", bool(intents), str(events))
+    check("the intent names the operation",
+          all(event.get("op_id") for event in intents), str(intents))
+
+
+def test_unresolved_intent_is_not_undone_automatically(tmp_path) -> None:
+    """An intent without a completion is reported, not planned as a change."""
+    work = tmp_path
+    track = work / "song.mp3"
+    track.write_bytes(b"audio")
+    jrn = _open_journal(work, 23)
+    journal.begin("rename", source=str(track), target=str(work / "new.mp3"))
+    journal.close()
+
+    check("the intent is reported as unresolved",
+          len(journal.unresolved(jrn)) == 1, str(journal.unresolved(jrn)))
+    check("the intent is not planned for undo",
+          journal.plan_restore(jrn) == [], str(journal.plan_restore(jrn)))
+    check("the journal is not offered as an undo candidate",
+          not journal.has_undoable_events(jrn))
+
+
+def test_damaged_journal_is_reported(tmp_path) -> None:
+    """A broken line between valid events is visible, not silently dropped."""
+    work = tmp_path
+    track = work / "song.mp3"
+    track.write_bytes(b"audio")
+    jrn = work / "damaged.jsonl"
+    jrn.write_text(
+        json.dumps({"v": 2, "op": "run", "cwd": str(work)}) + "\n"
+        + json.dumps({"v": 2, "op": "rename", "status": "ok",
+                      "source": str(track), "target": str(work / "new.mp3")}) + "\n"
+        + "{broken\n"
+        + json.dumps({"v": 2, "op": "tags", "status": "ok", "path": str(track),
+                      "before": {"artist": "Old"}, "after": {"artist": "New"}}) + "\n",
+        encoding="utf-8")
+
+    check("the damage is detected", len(journal.damage(jrn)) == 1,
+          str(journal.damage(jrn)))
+    check("the readable events are still planned",
+          len(journal.plan_restore(jrn)) == 2, str(journal.plan_restore(jrn)))
+
+
+def test_restore_journal_is_not_an_undo_candidate(tmp_path) -> None:
+    """A restore run's own journal is never offered as the next undo."""
+    work = tmp_path
+    track = work / "song.mp3"
+    track.write_bytes(b"audio")
+    jrn = _open_journal(work, 24)
+    journal.mark_restore(work / "earlier.jsonl")
+    journal.record_move("rename", track, work / "new.mp3")
+    journal.close()
+
+    check("the restore journal is recognised", journal.is_restore_journal(jrn))
+    check("it is not an undo candidate", not journal.has_undoable_events(jrn))
+    check("its events are still readable",
+          len(journal.plan_restore(jrn)) == 1, str(journal.plan_restore(jrn)))
+
+
+def test_restore_keeps_an_explicit_keep_copies_apart_from_a_conflict(tmp_path) -> None:
+    """``--keep-copies`` is counted as kept, a conflict as skipped."""
+    work = tmp_path
+    original = work / "orig.mp3"
+    copy = work / "copy.mp3"
+    original.write_bytes(b"audio")
+    shutil.copy2(original, copy)
+    jrn = _open_journal(work, 25)
+    journal.record_move("copy", original, copy, mode="copy")
+    journal.close()
+
+    rc = cmd_restore(_restore_args(jrn, apply=True, keep_copies=True))
+    stats = current_stats("restore")
+    check("the run succeeds", rc == 0, str(rc))
+    check("the copy is kept", copy.exists())
+    check("the kept copy is counted as kept", stats.get("kept") == 1, str(stats))
+    check("it is not counted as a conflict", stats.get("skipped") == 0, str(stats))
+
+
+def test_restore_move_undo_needs_no_tag_writer(tmp_path) -> None:
+    """A pure move undo works without mutagen and ffmpeg."""
+    from sortiton import external
+
+    work = tmp_path
+    old = work / "old.mp3"
+    new = work / "new.mp3"
+    old.write_bytes(b"audio")
+    shutil.move(str(old), str(new))
+    jrn = _open_journal(work, 26)
+    journal.record_move("rename", old, new)
+    journal.close()
+
+    with mock.patch.object(external, "available", return_value=False):
+        rc = cmd_restore(_restore_args(jrn, apply=True))
+    check("the move undo runs", rc == 0, str(rc))
+    check("the file is back", old.exists() and not new.exists())
+
+
+def test_restore_refuses_a_tag_step_without_a_writer(tmp_path) -> None:
+    """A tag step without mutagen or ffmpeg is refused before anything changes."""
+    from sortiton import external
+
+    work = tmp_path
+    song = work / "song.flac"
+    song.write_bytes(b"audio")
+    jrn = _open_journal(work, 27)
+    journal.record_tags(song, {"artist": "Old"}, {"artist": "New"})
+    journal.close()
+
+    with mock.patch.object(external, "available", return_value=False):
+        rc = cmd_restore(_restore_args(jrn, apply=True))
+    check("the run is refused", rc == 2, str(rc))
+    check("the file is unchanged", song.read_bytes() == b"audio")
+
+
+def test_restore_reports_entries_without_file_identity(tmp_path) -> None:
+    """An old journal without a recorded state is shown with its limitation."""
+    work = tmp_path
+    old = work / "old.mp3"
+    new = work / "new.mp3"
+    old.write_bytes(b"audio")
+    shutil.move(str(old), str(new))
+    jrn = work / "legacy.jsonl"
+    jrn.write_text(
+        json.dumps({"v": 1, "op": "run", "cwd": str(work)}) + "\n"
+        + json.dumps({"v": 1, "op": "rename", "source": str(old),
+                      "target": str(new)}) + "\n",
+        encoding="utf-8")
+
+    check("the missing identity is counted", journal.identity_gaps(jrn) == 1,
+          str(journal.identity_gaps(jrn)))
+    from sortiton.tasks import restore as restore_module
+
+    lines: list[str] = []
+    with mock.patch.object(restore_module, "message",
+                           side_effect=lambda text="": lines.append(str(text))):
+        rc = cmd_restore(_restore_args(jrn, apply=True))
+    check("the undo still runs", rc == 0, str(rc))
+    check("the limitation is reported",
+          any("Dateiidentität" in line or "file identity" in line for line in lines),
+          "\n".join(lines))

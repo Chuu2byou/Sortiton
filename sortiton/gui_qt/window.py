@@ -37,6 +37,7 @@ from ..formatting import fmt_number, pretty_path
 from ..log_history import LogHistory, line_marker
 from ..paths import PathProblem, check_core_paths
 from ..plan_rows import PlanRows
+from ..rename_plan import plan_state as _plan_state
 from ..tasks import cmd_all, cmd_rename, cmd_restore, cmd_sort, cmd_tags
 from . import icons, theme
 from .dialogs import RestoreDialog, SettingsDialog
@@ -88,6 +89,8 @@ class MainWindow(QMainWindow):
 
         self._plans: dict[str, dict] = {}
         self._plan_rows: dict[str, PlanRows] = {}
+        #: Confirmed rename steps per page: the plan the run executes.
+        self._plan_steps: dict[str, list[dict]] = {}
         self._shown_plan: tuple[str, PlanRows] | None = None
         self._pages: dict[str, dict[str, QWidget]] = {}
         self._holders: dict[str, QWidget] = {}
@@ -809,7 +812,8 @@ class MainWindow(QMainWindow):
         except OSError:
             return "-"
 
-    def _cached_fingerprint(self, kind: str, path: str, compute) -> str:
+    def _cached_fingerprint(self, kind: str, path: str, compute,
+                            fresh: bool = False) -> str:
         """Memoise an expensive fingerprint behind a cheap validity check.
 
         ``_signature`` runs on every keystroke; walking a 20k-file library or
@@ -819,6 +823,9 @@ class MainWindow(QMainWindow):
         younger than :data:`FINGERPRINT_TTL`, so an edit is still noticed
         immediately and a change deeper in the tree within a couple of
         seconds.  A run start or end clears the cache entirely.
+
+        ``fresh`` bypasses the cache: the write permission of a page must not
+        rest on a value that is up to :data:`FINGERPRINT_TTL` seconds old.
         """
         if not path:
             return "-"
@@ -826,7 +833,7 @@ class MainWindow(QMainWindow):
         guard = self._fingerprint_guard(kind, path)
         now = time.monotonic()
         cached = self._fingerprint_cache.get(key)
-        if (cached is not None and cached[0] == guard
+        if (not fresh and cached is not None and cached[0] == guard
                 and now - cached[1] < FINGERPRINT_TTL):
             return cached[2]
         value = compute(path)
@@ -844,9 +851,9 @@ class MainWindow(QMainWindow):
             return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
         return (stat.st_mtime_ns, stat.st_ino)
 
-    def _file_fingerprint(self, path: str) -> str:
+    def _file_fingerprint(self, path: str, fresh: bool = False) -> str:
         """Hash an external input file so stale previews become invalid."""
-        return self._cached_fingerprint("file", path, self._hash_file)
+        return self._cached_fingerprint("file", path, self._hash_file, fresh)
 
     def _hash_file(self, path: str) -> str:
         candidate = Path(path).expanduser()
@@ -860,9 +867,9 @@ class MainWindow(QMainWindow):
         except OSError:
             return "-"
 
-    def _folder_fingerprint(self, folder: str) -> str:
+    def _folder_fingerprint(self, folder: str, fresh: bool = False) -> str:
         """Track audio files so changes outside the Qt fields invalidate previews."""
-        return self._cached_fingerprint("folder", folder, self._hash_folder)
+        return self._cached_fingerprint("folder", folder, self._hash_folder, fresh)
 
     def _hash_folder(self, folder: str) -> str:
         root = Path(folder).expanduser()
@@ -893,12 +900,17 @@ class MainWindow(QMainWindow):
         except OSError:
             return "-"
 
-    def _signature(self, page_key: str) -> tuple:
+    def _signature(self, page_key: str, fresh: bool = False) -> tuple:
         """The current form state of one page as a comparable tuple.
 
         The values are passed by name, so a page that gains or loses an option
         cannot shift the meaning of the others.  Pages without a form of their
         own (restore) get a signature of their own kind instead of raising.
+
+        ``fresh`` recomputes the file fingerprints instead of reusing a cached
+        one.  The write permission of a page is checked with ``fresh=True``:
+        a change deep in the tree must not stay unnoticed just because the
+        cached value is still young.
         """
         rules_id = (self._rules_fingerprint(), rules.rules_status()["custom_total"])
         if page_key == "tools":
@@ -908,11 +920,11 @@ class MainWindow(QMainWindow):
                 values = self._tools_page.values()
                 for option in feature.options:
                     if option.path_role == "input_file":
-                        external_ids.append(
-                            self._file_fingerprint(str(values.get(option.name) or "")))
+                        external_ids.append(self._file_fingerprint(
+                            str(values.get(option.name) or ""), fresh))
                     elif option.path_role == "source_folder":
-                        external_ids.append(
-                            self._folder_fingerprint(str(values.get(option.name) or "")))
+                        external_ids.append(self._folder_fingerprint(
+                            str(values.get(option.name) or ""), fresh))
             form = self._tools_page.signature_values() + (tuple(external_ids),)
             return preview.signature("tools", {"form": form}, rules_id)
         if page_key == "restore":
@@ -924,8 +936,8 @@ class MainWindow(QMainWindow):
         values: dict[str, object] = {
             "source": widgets["source"].text(),
             "target": widgets["target"].text(),
-            "external": (self._folder_fingerprint(widgets["source"].text()),
-                         self._folder_fingerprint(widgets["target"].text())),
+            "external": (self._folder_fingerprint(widgets["source"].text(), fresh),
+                         self._folder_fingerprint(widgets["target"].text(), fresh)),
         }
         if page.show_mode:
             values["mode"] = widgets["mode"].currentData()
@@ -935,9 +947,9 @@ class MainWindow(QMainWindow):
             values["track_format"] = self._track_format
         return preview.signature(page_key, values, rules_id)
 
-    def _preview_ready(self, page_key: str) -> bool:
+    def _preview_ready(self, page_key: str, fresh: bool = False) -> bool:
         plan = self._plans.get(page_key)
-        return bool(plan and preview.ready(plan, self._signature(page_key)))
+        return bool(plan and preview.ready(plan, self._signature(page_key, fresh)))
 
     def _refresh_preview_states(self) -> None:
         page_key = self._current_page()
@@ -1002,6 +1014,23 @@ class MainWindow(QMainWindow):
         plan_rows = self._plan_rows.get(self._job_page)
         if plan_rows is not None:
             plan_rows.absorb(event)
+        if event.kind == "rename":
+            self._record_rename_step(event)
+
+    def _record_rename_step(self, event) -> None:
+        """Keep the ordered rename steps, so the run executes the preview.
+
+        The file state is recorded now: the preview is what the user
+        confirmed, and a file that changes afterwards must stop the run.
+        """
+        data = getattr(event, "data", {}) or {}
+        source = data.get("source")
+        target = data.get("target")
+        if source is None or target is None:
+            return
+        steps = self._plan_steps.setdefault(self._job_page, [])
+        steps.append({"source": str(source), "target": str(target),
+                      "expected": _plan_state(Path(str(source)))})
 
     def _absorb_stats(self, kind: str, values: dict) -> None:
         if kind == "scan":
@@ -1052,6 +1081,10 @@ class MainWindow(QMainWindow):
             if kind in ("tags", "rename") and values.get("copied"):
                 rows.insert(1, (colours["TEXT_MUTED"], "•", values.get("copied", 0),
                                 i18n.t("gui.result.copied")))
+            if kind == "restore" and values.get("kept"):
+                # An explicitly chosen "keep copies" is not a conflict.
+                rows.insert(2, (colours["TEXT_MUTED"], "•", values.get("kept", 0),
+                                i18n.t("gui.result.kept")))
         self._set_counters(rows)
         self._result_area.setVisible(True)
         self._refresh_recent()
@@ -1127,7 +1160,10 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, title, text)
 
     def _preview_allowed(self, page_key: str) -> bool:
-        if self._preview_ready(page_key):
+        # The cache signature only drives the display; the write permission is
+        # decided on freshly detected state, so a stale preview cannot start a
+        # run just because its cached fingerprint is still young.
+        if self._preview_ready(page_key, fresh=True):
             return True
         self._warn(i18n.t("gui.dialog.preview_stale.title"),
                    i18n.t("gui.dialog.preview_stale.text"))
@@ -1210,6 +1246,9 @@ class MainWindow(QMainWindow):
             values["pattern"] = pattern
         if page_key in ("tags", "all"):
             values.update(backup=self._backup, track_format=self._track_format)
+        if page_key == "rename" and execute:
+            # Execute the confirmed plan, not a fresh plan from the form.
+            values["plan"] = list(self._plan_steps.get("rename") or [])
 
         description = self._job_name(page_key, execute)
         location = target if page_key == "sort" else source
@@ -1357,6 +1396,7 @@ class MainWindow(QMainWindow):
         self._job_source = source
         self._plans[page_key] = preview.begin_plan(page_key, source, target)
         self._plan_rows[page_key] = PlanRows(source, target)
+        self._plan_steps[page_key] = []
         self._fingerprint_cache.clear()
         self._job_signature = self._signature(page_key)
         self._job_applied = bool(getattr(args, "apply", False))

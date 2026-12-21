@@ -1083,3 +1083,120 @@ def test_tools_write_aborts_when_csv_changes_during_confirmation(
     check("the stale preview is reported", bool(warnings), str(warnings))
     check("the preview is marked stale again",
           not window._preview_ready("tools"))
+
+
+def test_rename_write_uses_the_confirmed_plan(qt_app, window, tmp_path) -> None:
+    """The window hands the previewed rename steps to the run.
+
+    The regression: the run planned again from the form values, so it could
+    pick other paths than the preview the user confirmed.
+    """
+    import unittest.mock as mock
+
+    source = tmp_path / "music"
+    source.mkdir()
+    (source / "A.mp3").write_bytes(b"first")
+    (source / "B.mp3").write_bytes(b"second")
+    widgets = window._pages["rename"]
+    widgets["source"].setText(str(source))
+    widgets["pattern"].setText("%title%")
+
+    from sortiton.tasks import rename as rename_module
+    tags = [{"artist": "Artist", "album_artist": "", "album": "", "title": "C",
+             "genre": "", "track": "", "disc": "", "year": ""},
+            {"artist": "Artist", "album_artist": "", "album": "", "title": "A",
+             "genre": "", "track": "", "disc": "", "year": ""}]
+    with mock.patch.object(rename_module, "probe_many", return_value=tags):
+        run_and_wait(qt_app, window, "rename")
+
+    steps = window._plan_steps["rename"]
+    assert [(os.path.basename(step["source"]), os.path.basename(step["target"]))
+            for step in steps] == [("A.mp3", "C.mp3"), ("B.mp3", "A.mp3")]
+
+    started: list[object] = []
+    with mock.patch.object(window, "_start",
+                           side_effect=lambda *args: started.append(args)), \
+            mock.patch.object(window, "_confirm_write", return_value=True):
+        window._run_core("rename", True)
+
+    assert started, "the run was not started"
+    args = started[0][3]
+    assert args.plan == steps
+
+
+def test_rename_write_is_refused_when_a_file_changed_after_the_preview(
+        qt_app, window, tmp_path) -> None:
+    """A file changed in a subfolder stops the run despite the cached signature.
+
+    The regression: the write permission rested on a cached folder
+    fingerprint, so a change inside the tree could stay unnoticed.
+    """
+    import unittest.mock as mock
+
+    source = tmp_path / "music"
+    sub = source / "sub"
+    sub.mkdir(parents=True)
+    track = sub / "old.mp3"
+    track.write_bytes(b"original")
+    widgets = window._pages["rename"]
+    widgets["source"].setText(str(source))
+    widgets["pattern"].setText("%title%")
+
+    from sortiton.tasks import rename as rename_module
+    tags = [{"artist": "Artist", "album_artist": "", "album": "", "title": "new",
+             "genre": "", "track": "", "disc": "", "year": ""}]
+    with mock.patch.object(rename_module, "probe_many", return_value=tags):
+        run_and_wait(qt_app, window, "rename")
+    assert window._preview_ready("rename")
+
+    # The folder's own timestamp stays the same; only the file inside changes.
+    folder_stat = source.stat()
+    track.write_bytes(b"changed-content")
+    os.utime(track, ns=(track.stat().st_atime_ns, track.stat().st_mtime_ns))
+    os.utime(source, ns=(folder_stat.st_atime_ns, folder_stat.st_mtime_ns))
+
+    started: list[object] = []
+    warnings: list[str] = []
+    with mock.patch.object(window, "_start",
+                           side_effect=lambda *args: started.append(args)), \
+            mock.patch.object(window, "_warn",
+                              side_effect=lambda title, _text: warnings.append(title)):
+        window._run_core("rename", True)
+
+    assert not started, "the stale preview started a run"
+    assert warnings, "the stale preview was not reported"
+
+
+def test_rename_apply_from_the_window_uses_the_previewed_paths(
+        qt_app, window, tmp_path) -> None:
+    """End to end: preview, confirm, run - the files land on the previewed names."""
+    import unittest.mock as mock
+
+    source = tmp_path / "music"
+    source.mkdir()
+    (source / "A.mp3").write_bytes(b"first")
+    (source / "B.mp3").write_bytes(b"second")
+    widgets = window._pages["rename"]
+    widgets["source"].setText(str(source))
+    # A target left over from another test would turn this into a copy run.
+    widgets["target"].setText("")
+    widgets["pattern"].setText("%title%")
+
+    from sortiton.tasks import rename as rename_module
+    tags = [{"artist": "Artist", "album_artist": "", "album": "", "title": "C",
+             "genre": "", "track": "", "disc": "", "year": ""},
+            {"artist": "Artist", "album_artist": "", "album": "", "title": "A",
+             "genre": "", "track": "", "disc": "", "year": ""}]
+    with mock.patch.object(rename_module, "probe_many", return_value=tags):
+        run_and_wait(qt_app, window, "rename")
+    previewed = [(os.path.basename(step["source"]),
+                  os.path.basename(step["target"]))
+                 for step in window._plan_steps["rename"]]
+    assert previewed == [("A.mp3", "C.mp3"), ("B.mp3", "A.mp3")]
+
+    with mock.patch.object(window, "_confirm_write", return_value=True):
+        run_and_wait(qt_app, window, "rename", execute=True)
+
+    assert (source / "C.mp3").read_bytes() == b"first"
+    assert (source / "A.mp3").read_bytes() == b"second"
+    assert not list(source.glob("* (2).mp3"))

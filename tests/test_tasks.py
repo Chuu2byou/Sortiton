@@ -1098,3 +1098,146 @@ def test_path_check_and_execution_use_the_exact_same_path(tmp_path: Path) -> Non
         rc = tasks.cmd_sort(args)
     check("an existing unstripped neighbour does not validate another path",
           rc == 2, str(rc))
+
+
+def _rename_tags(title: str) -> dict:
+    """Tag set for a rename test: only the title matters."""
+    return {"artist": "Artist", "album_artist": "", "album": "", "title": title,
+            "genre": "", "track": "", "disc": "", "year": ""}
+
+
+def test_rename_preview_and_apply_use_the_same_ordered_plan(tmp_path: Path) -> None:
+    """A -> C and B -> A: the preview shows the paths the run really uses.
+
+    The regression: the preview numbered ``B`` because ``A`` was still on
+    disk, while the run freed ``A`` in its first step and used it.  Preview
+    and apply must agree, without an unnecessary number suffix.
+    """
+    from sortiton import output as out, tasks
+    from sortiton.tasks import rename
+
+    source = tmp_path / "music"
+    source.mkdir()
+    first = source / "A.mp3"
+    second = source / "B.mp3"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+
+    plans: list[tuple[str, dict]] = []
+    args = SimpleNamespace(folder=str(source), pattern="%title%", apply=False)
+    context = out.RunContext(plan_sink=lambda event: plans.append((event.kind, event.data)))
+    with mock.patch.object(rename, "probe_many",
+                           return_value=[_rename_tags("C"), _rename_tags("A")]):
+        rc = context.execute(lambda: tasks.cmd_rename(args)).returncode
+    check("the preview succeeds", rc == 0, str(rc))
+    preview = [(Path(data["source"]).name, Path(data["target"]).name)
+               for kind, data in plans if kind == "rename"]
+    check("the preview plans both steps in order",
+          preview == [("A.mp3", "C.mp3"), ("B.mp3", "A.mp3")], str(preview))
+
+    args = SimpleNamespace(folder=str(source), pattern="%title%", apply=True)
+    with mock.patch.object(rename, "probe_many",
+                           return_value=[_rename_tags("C"), _rename_tags("A")]):
+        rc = tasks.cmd_rename(args)
+    check("the run succeeds", rc == 0, str(rc))
+    check("the run used the previewed paths",
+          (source / "C.mp3").read_bytes() == b"first"
+          and (source / "A.mp3").read_bytes() == b"second",
+          str(sorted(path.name for path in source.iterdir())))
+    check("no number suffix was needed",
+          not list(source.glob("* (2).mp3")), str(sorted(source.iterdir())))
+
+
+def test_rename_plan_never_overwrites_a_shared_target(tmp_path: Path) -> None:
+    """Two files that want the same name get reproducible, distinct targets."""
+    from sortiton import tasks
+    from sortiton.tasks import rename
+
+    source = tmp_path / "music"
+    source.mkdir()
+    (source / "one.mp3").write_bytes(b"one")
+    (source / "two.mp3").write_bytes(b"two")
+
+    args = SimpleNamespace(folder=str(source), pattern="%title%", apply=True)
+    with mock.patch.object(rename, "probe_many",
+                           return_value=[_rename_tags("Same"), _rename_tags("Same")]):
+        rc = tasks.cmd_rename(args)
+    check("the run succeeds", rc == 0, str(rc))
+    names = sorted(path.name for path in source.iterdir())
+    check("both files survive with distinct names",
+          names == ["Same (2).mp3", "Same.mp3"], str(names))
+    check("no file was overwritten",
+          sorted(path.read_bytes() for path in source.iterdir()) == [b"one", b"two"],
+          str(names))
+
+
+def test_rename_refuses_a_confirmed_plan_whose_file_changed(tmp_path: Path) -> None:
+    """A file edited after the preview is not renamed under the old plan."""
+    from sortiton import tasks
+    from sortiton.tasks import rename
+
+    source = tmp_path / "music"
+    source.mkdir()
+    track = source / "old.mp3"
+    track.write_bytes(b"original")
+
+    args = SimpleNamespace(folder=str(source), pattern="%title%", apply=False)
+    with mock.patch.object(rename, "probe_many", return_value=[_rename_tags("new")]):
+        check("the preview succeeds", tasks.cmd_rename(args) == 0)
+
+    # The GUI hands the confirmed plan back; the file changed in between, so
+    # the recorded state no longer matches and the run must refuse.
+    plan = [{"source": str(track), "target": str(source / "new.mp3"),
+             "expected": {"size": 8, "mtime_ns": 1, "ino": 1}}]
+    track.write_bytes(b"changed-content")
+    args = SimpleNamespace(folder=str(source), pattern="%title%", apply=True,
+                           plan=plan)
+    rc = tasks.cmd_rename(args)
+    check("the changed file is not renamed", track.exists(), str(rc))
+    check("the run reports the stale plan", rc == 1, str(rc))
+    check("no target was created", not (source / "new.mp3").exists())
+
+
+def test_rename_executes_the_confirmed_plan_instead_of_replanning(tmp_path: Path) -> None:
+    """The GUI's confirmed plan is executed as it is, not planned again."""
+    from sortiton import tasks
+
+    source = tmp_path / "music"
+    source.mkdir()
+    track = source / "old.mp3"
+    track.write_bytes(b"original")
+    stat = track.stat()
+    plan = [{"source": str(track), "target": str(source / "chosen.mp3"),
+             "expected": {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+                          "ino": stat.st_ino}}]
+
+    args = SimpleNamespace(folder=str(source), pattern="%title%", apply=True,
+                           plan=plan)
+    rc = tasks.cmd_rename(args)
+    check("the confirmed plan runs", rc == 0, str(rc))
+    check("the confirmed target is used", (source / "chosen.mp3").exists())
+    check("the source name is gone", not track.exists())
+
+
+def test_rename_reports_a_target_that_appeared_during_the_run(tmp_path: Path) -> None:
+    """A target created after planning is a conflict, not a silent rename."""
+    from sortiton import tasks
+    from sortiton.tasks import common, rename
+
+    source = tmp_path / "music"
+    source.mkdir()
+    track = source / "old.mp3"
+    track.write_bytes(b"original")
+    target = source / "new.mp3"
+
+    def race_move(origin: Path, destination: Path) -> None:
+        destination.write_bytes(b"foreign")
+        common.move_no_clobber(origin, destination)
+
+    args = SimpleNamespace(folder=str(source), pattern="%title%", apply=True)
+    with mock.patch.object(rename, "probe_many", return_value=[_rename_tags("new")]), \
+            mock.patch.object(rename, "_no_clobber_move", side_effect=race_move):
+        rc = tasks.cmd_rename(args)
+    check("the conflict is reported", rc == 1, str(rc))
+    check("the foreign file is preserved", target.read_bytes() == b"foreign")
+    check("the source is preserved", track.read_bytes() == b"original")

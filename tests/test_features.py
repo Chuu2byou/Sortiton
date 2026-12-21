@@ -430,10 +430,18 @@ def test_fixes_normalises_exported_multivalues_but_preserves_literal_titles() ->
             action = actions[0]
             check("the planned new value is normalised", action.new == expected, action.new)
             with mock.patch.object(fixes, "write_tags", return_value=True) as write, \
-                    mock.patch.object(fixes.journal, "record_tags") as record:
+                    mock.patch.object(fixes.journal, "begin",
+                                      return_value="op-1") as begin, \
+                    mock.patch.object(fixes.journal, "complete") as complete:
                 fixes._write(action)
             write.assert_called_once_with(song, {field: expected})
-            record.assert_called_once_with(song, {field: "; ".join(current)}, {field: expected})
+            begin.assert_called_once_with(
+                "tags", path=str(song),
+                before={field: "; ".join(current)}, after={field: expected})
+            complete.assert_called_once()
+            check("the completion names the operation",
+                  complete.call_args.args[:2] == ("tags", "op-1"),
+                  str(complete.call_args))
 
 
 def test_fixes_counts_only_successful_writes() -> None:

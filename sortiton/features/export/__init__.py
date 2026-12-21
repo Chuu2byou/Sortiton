@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -66,14 +67,61 @@ def _read_manifest(outdir: Path) -> list[str] | None:
     return names
 
 
+def _manifest_text(names: list[str]) -> str:
+    return json.dumps({"version": 1, "files": names}, ensure_ascii=False) + "\n"
+
+
 def _write_manifest(outdir: Path, names: list[str]) -> None:
     """Write the manifest atomically, so a crash cannot corrupt it."""
     try:
-        atomic_write_text(
-            outdir / MANIFEST_NAME,
-            json.dumps({"version": 1, "files": names}, ensure_ascii=False) + "\n")
+        atomic_write_text(outdir / MANIFEST_NAME, _manifest_text(names))
     except OSError:
         pass
+
+
+def _write_manifest_strict(outdir: Path, names: list[str]) -> None:
+    """Write the manifest and raise when it cannot be stored.
+
+    A published report set without its manifest cannot be replaced safely by
+    the next run, so the publication is rolled back instead.
+    """
+    atomic_write_text(outdir / MANIFEST_NAME, _manifest_text(names))
+
+
+class ExportRollbackError(OSError):
+    """Publication failed and the previous state could not be restored."""
+
+    def __init__(self, backup_dir: Path, cause: BaseException) -> None:
+        super().__init__(str(cause))
+        self.backup_dir = backup_dir
+        self.cause = cause
+
+
+def _link_new(staged: Path, target: Path) -> None:
+    """Publish ``staged`` under ``target`` without ever replacing a file.
+
+    A file that appeared after the name was chosen must keep its bytes; the
+    exclusive link turns that race into a ``FileExistsError`` instead of a
+    silent overwrite.
+    """
+    try:
+        os.link(staged, target)
+    except FileExistsError:
+        raise
+    except (OSError, NotImplementedError) as error:
+        if isinstance(error, OSError) and error.errno not in {
+                errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS,
+                errno.EMLINK}:
+            raise
+        with staged.open("rb") as reader:
+            writer = target.open("xb")
+            try:
+                with writer:
+                    shutil.copyfileobj(reader, writer)
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+    staged.unlink(missing_ok=True)
 
 
 class _Output:
@@ -100,10 +148,17 @@ class _Output:
         self._stage_dir = Path(tempfile.mkdtemp(
             dir=outdir, prefix=".sortiton-stage-"))
         self._committed = False
+        self._keep_backup = False
 
     def discard(self) -> None:
-        """Drop the staging folder of an aborted run; never touch the reports."""
+        """Drop the staging folder of an aborted run; never touch the reports.
+
+        A backup that could not be restored is kept: it is the only copy of
+        the previous report set, so deleting it would lose data.
+        """
         if self._committed:
+            return
+        if self._keep_backup:
             return
         shutil.rmtree(self._stage_dir, ignore_errors=True)
 
@@ -133,7 +188,13 @@ class _Output:
         return self._claim(name).open("w", encoding="utf-8")
 
     def commit(self) -> None:
-        """Move the staged reports into place and store the final manifest."""
+        """Publish the staged reports and store the final manifest.
+
+        The previous report set is moved aside first and only removed after
+        the manifest is stored.  A failure at any point restores it, so the
+        folder never holds a half-published set.  If even the restore fails,
+        the backup folder is kept and reported instead of being deleted.
+        """
         if self._foreign_manifest:
             raise OSError("foreign manifest")
         backup_dir = self._stage_dir / ".old"
@@ -146,23 +207,35 @@ class _Output:
                     path for key, path in self._staged.items()
                     if path.name == name)
                 target = self.outdir / name
-                if target.exists():
+                if target.exists() or target.is_symlink():
+                    if name not in self._previous:
+                        # The name was free when it was chosen; a file that
+                        # appeared since then is foreign and keeps its bytes.
+                        raise FileExistsError(
+                            f"target appeared during publication: {target}")
                     saved_target = backup_dir / name
                     os.replace(target, saved_target)
                     saved.append((target, saved_target))
-                os.replace(staged, target)
+                # Exclusive: a file that appears between the check and the
+                # link keeps its bytes instead of being replaced.
+                _link_new(staged, target)
                 placed.append(target)
-        except BaseException:
+            _write_manifest_strict(self.outdir, self.names)
+        except BaseException as error:
+            restored = True
             for target in placed:
                 try:
                     target.unlink(missing_ok=True)
                 except OSError:
-                    pass
+                    restored = False
             for target, saved_target in saved:
                 try:
                     os.replace(saved_target, target)
                 except OSError:
-                    pass
+                    restored = False
+            if not restored:
+                self._keep_backup = True
+                raise ExportRollbackError(backup_dir, error) from error
             raise
         for name in self._previous:
             if name not in self.names:
@@ -170,7 +243,6 @@ class _Output:
                     (self.outdir / name).unlink(missing_ok=True)
                 except OSError:
                     pass
-        _write_manifest(self.outdir, self.names)
         self._committed = True
         shutil.rmtree(self._stage_dir, ignore_errors=True)
 
@@ -294,11 +366,18 @@ def cmd_export(args: CmdArgs) -> int:
             with out.open("alle_tags.jsonl") as handle:
                 for rec in recs:
                     handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        # The last check before publishing: a cancel that arrives while the
+        # reports are being analysed must not publish a new set.
+        cancel.check()
         out.commit()
     except Cancelled:
         output.message(i18n.t("task.cancelled"))
         output.message(i18n.t("export.cancelled", outdir=str(outdir.resolve())))
         return 130
+    except ExportRollbackError as error:
+        output.message(i18n.t("export.error.rollback", path=error.backup_dir,
+                              error=error.cause))
+        return 2
     except OSError as error:
         output.message(i18n.t("export.error.write", path=outdir, error=error))
         return 2

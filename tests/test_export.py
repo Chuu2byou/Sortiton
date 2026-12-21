@@ -1070,3 +1070,131 @@ def test_export_prompt_names_only_the_generated_tsv_files() -> None:
             check(f"the prompt names {name}", f"`{name}`" in prompt, prompt[:400])
         check("the prompt does not name the foreign file",
               "`tracks_part01.tsv`" not in prompt, prompt[:400])
+
+
+def test_export_manifest_failure_keeps_the_previous_report(tmp_path) -> None:
+    """A manifest that cannot be stored publishes nothing and keeps the old set."""
+    import unittest.mock as mock
+
+    from sortiton.features import export as export_feature
+
+    out = tmp_path / "out"
+    out.mkdir()
+    old_report = out / "01_zusammenfassung.md"
+    old_report.write_text("alt\n", encoding="utf-8")
+    manifest = out / export_feature.MANIFEST_NAME
+    manifest.write_text(json.dumps({"version": 1,
+                                    "files": ["01_zusammenfassung.md"]}),
+                        encoding="utf-8")
+
+    writer = export_feature._Output(out)
+    writer.write("01_zusammenfassung.md", "neu\n")
+    writer.write("tracks_part01.tsv", "neu\n")
+    with mock.patch.object(export_feature, "_write_manifest_strict",
+                           side_effect=OSError("disk full")):
+        with pytest.raises(OSError):
+            writer.commit()
+    writer.discard()
+
+    check("the previous report is restored",
+          old_report.read_text(encoding="utf-8") == "alt\n",
+          old_report.read_text(encoding="utf-8"))
+    check("no new report was published", not (out / "tracks_part01.tsv").exists())
+    check("the old manifest is untouched",
+          json.loads(manifest.read_text(encoding="utf-8"))["files"]
+          == ["01_zusammenfassung.md"],
+          manifest.read_text(encoding="utf-8"))
+    check("no staging folder is left behind",
+          not list(out.glob(".sortiton-stage-*")), str(list(out.iterdir())))
+
+
+def test_export_keeps_a_file_that_appears_during_publication(tmp_path) -> None:
+    """A foreign file created after the name was chosen keeps its bytes."""
+    from sortiton.features import export as export_feature
+
+    out = tmp_path / "out"
+    out.mkdir()
+    writer = export_feature._Output(out)
+    writer.write("01_zusammenfassung.md", "neu\n")
+    foreign = out / "01_zusammenfassung.md"
+    foreign.write_text("fremd\n", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        writer.commit()
+    writer.discard()
+
+    check("the foreign file is unchanged",
+          foreign.read_text(encoding="utf-8") == "fremd\n",
+          foreign.read_text(encoding="utf-8"))
+    check("no manifest was published",
+          not (out / export_feature.MANIFEST_NAME).exists())
+
+
+def test_export_keeps_the_backup_when_the_rollback_fails(tmp_path) -> None:
+    """A failed rollback keeps the backup and reports its path."""
+    import unittest.mock as mock
+
+    from sortiton.features import export as export_feature
+
+    out = tmp_path / "out"
+    out.mkdir()
+    old_report = out / "01_zusammenfassung.md"
+    old_report.write_text("alt\n", encoding="utf-8")
+    (out / export_feature.MANIFEST_NAME).write_text(
+        json.dumps({"version": 1, "files": ["01_zusammenfassung.md"]}),
+        encoding="utf-8")
+
+    writer = export_feature._Output(out)
+    writer.write("01_zusammenfassung.md", "neu\n")
+    real_replace = os.replace
+
+    def failing_replace(source, target):
+        if str(source).endswith(".old/01_zusammenfassung.md"):
+            raise OSError("rollback failed")
+        return real_replace(source, target)
+
+    with mock.patch.object(export_feature, "_write_manifest_strict",
+                           side_effect=OSError("disk full")), \
+            mock.patch.object(export_feature.os, "replace",
+                              side_effect=failing_replace):
+        with pytest.raises(export_feature.ExportRollbackError) as caught:
+            writer.commit()
+    writer.discard()
+
+    backup = caught.value.backup_dir
+    check("the backup folder is reported", backup.is_dir(), str(backup))
+    check("the backup still holds the previous report",
+          (backup / "01_zusammenfassung.md").read_text(encoding="utf-8") == "alt\n",
+          str(sorted(path.name for path in backup.iterdir())))
+    check("the backup is not deleted by the cleanup", backup.is_dir())
+
+
+def test_export_cancel_before_commit_publishes_nothing(tmp_path) -> None:
+    """A cancel in the last analysis phase returns 130 and publishes nothing."""
+    import unittest.mock as mock
+
+    from sortiton.cancel import CancelToken
+    from sortiton.features.export import cmd_export
+
+    if not _reader_available():
+        pytest.skip("no tag reader available")
+    fixture = _library()
+    out = tmp_path / "out"
+    token = CancelToken()
+
+    def cancel_at_the_end(*_args, **_kwargs):
+        token.cancel()
+        return []
+
+    with mock.patch("sortiton.features.export.report.write_chunks",
+                    side_effect=cancel_at_the_end), \
+            mock.patch("sortiton.output.message"):
+        rc = cmd_export(_export_args(fixture, out, chunk_chars=1500, examples=5,
+                                     cancel=token))
+
+    check("the cancel returns 130", rc == 130, str(rc))
+    check("no report was published",
+          not list(out.glob("*.md")) and not list(out.glob("*.tsv")),
+          str(sorted(path.name for path in out.iterdir())))
+    check("no manifest was published",
+          not (out / MANIFEST).exists(), str(sorted(path.name for path in out.iterdir())))

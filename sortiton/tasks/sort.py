@@ -39,15 +39,21 @@ def _place_files(plan: list[tuple[Path, Path]], target: Path, move: bool,
     def place(source: Path, destination: Path) -> None:
         nonlocal placed, errors
         cancel.check()
+        operation = ""
+        kind = "sort" if move else "copy"
+        mode = "move" if move else "copy"
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             cancel.check()
+            operation = journal.begin(kind, source=str(source),
+                                      target=str(destination), mode=mode)
             if move:
                 _no_clobber_move(source, destination)
             else:
                 _no_clobber_copy(source, destination)
-            journal.record_move("sort" if move else "copy", source, destination,
-                                mode="move" if move else "copy")
+            journal.complete(kind, operation, source=str(source),
+                             target=str(destination), mode=mode,
+                             state=journal.file_state(destination))
             with lock:
                 placed += 1
                 if placed_files is not None:
@@ -55,9 +61,16 @@ def _place_files(plan: list[tuple[Path, Path]], target: Path, move: bool,
                 message(f"  {source.name}  ->  {_target_name(target, destination)}")
         except Cancelled:
             raise
+        except journal.JournalCompletionError as error:
+            journal.fail(kind, operation, error, source=str(source),
+                         target=str(destination))
+            with lock:
+                errors += 1
+                message(i18n.t("journal.error.stopped"))
+                message(i18n.t("task.error.file", name=source.name, error=error))
         except Exception as error:
-            journal.record_failure("sort", error, source=str(source),
-                                   target=str(destination))
+            journal.fail(kind, operation, error, source=str(source),
+                         target=str(destination))
             with lock:
                 errors += 1
                 message(i18n.t("task.error.file", name=source.name, error=error))

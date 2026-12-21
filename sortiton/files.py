@@ -148,6 +148,54 @@ def free_target(dst: Path, used: set[str], ignore: Path | None = None) -> Path:
     raise RuntimeError(i18n.t("file.error.no_free_name", path=dst))
 
 
+class NameAllocator:
+    """Simulate which names are free while a plan runs, without touching disk.
+
+    A step that moves a file away frees its old name for a later step, so a
+    plan ``A -> C`` then ``B -> A`` needs no ``" (2)"`` suffix.  The allocator
+    is the single place that decides this, so a preview and the run that
+    follows it produce the same paths in the same order.
+    """
+
+    def __init__(self) -> None:
+        self._taken: set[str] = set()
+        self._freed: set[str] = set()
+
+    def free(self, candidate: Path, ignore: Path | None = None,
+             force_number: bool = False) -> Path:
+        """Return the name ``candidate`` will get, honouring earlier steps."""
+        key = _key(candidate)
+        if not force_number:
+            if _same_file(candidate, ignore):
+                self._taken.add(key)
+                return candidate
+            if key not in self._taken and (key in self._freed or not _present(candidate)):
+                self._taken.add(key)
+                return candidate
+
+        base = re.sub(r" \(\d+\)$", "", candidate.stem)
+        for number in range(2, _FREE_NAME_LIMIT + 1):
+            numbered = candidate.with_name(f"{base} ({number}){candidate.suffix}")
+            numbered_key = _key(numbered)
+            if numbered_key in self._taken:
+                continue
+            if numbered_key in self._freed:
+                self._taken.add(numbered_key)
+                return numbered
+            if not _present(numbered) or _same_file(numbered, ignore):
+                self._taken.add(numbered_key)
+                return numbered
+        raise RuntimeError(i18n.t("file.error.no_free_name", path=candidate))
+
+    def release(self, path: Path) -> None:
+        """Mark ``path`` as free again: an earlier step moves it away."""
+        self._freed.add(_key(path))
+
+    def occupies(self, path: Path) -> bool:
+        """True when a planned step still holds ``path``."""
+        return _key(path) in self._taken
+
+
 def content_digest(path: Path) -> str:
     """SHA-256 des Dateiinhalts."""
     with path.open("rb") as handle:

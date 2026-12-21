@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from .. import config, i18n, journal
+from .. import config, external, i18n, journal
 from ..cancel import NO_CANCEL, Cancelled
 from ..files import audio_digest, content_digest, same_content
 from ..output import (banner, message, progress, report_plan, report_stats,
@@ -13,6 +13,16 @@ from ..output import (banner, message, progress, report_plan, report_stats,
 from ..tags import TAG_FIELDS, read_info, write_tags
 from ..backup import backup_files
 from .common import CmdArgs, _SUMMARY_LINE, _finish, _no_clobber_move
+
+
+def _tag_writer_available() -> bool:
+    """True when a tag step can be written at all.
+
+    A pure move undo needs neither mutagen nor ffmpeg; the dependency is
+    checked per planned step, not for the whole command.
+    """
+    return any(external.available(tool) for tool in (external.MUTAGEN,
+                                                     external.FFMPEG))
 
 
 def _shown_name(entry: dict) -> str:
@@ -102,7 +112,13 @@ def _same_file_state(step: dict, path: Path) -> bool:
 
 
 def _undo_step(step: dict) -> str:
-    """Run one planned undo step."""
+    """Run one planned undo step.
+
+    Returns ``done``, ``skipped`` (a conflict, nothing changed), ``kept`` (an
+    explicit ``--keep-copies``) or ``error``.  Every change is announced in the journal
+    before it happens, so a restore that stops halfway is itself traceable.
+    """
+    operation = ""
     try:
         op = step["op"]
         if op == "tags":
@@ -119,8 +135,18 @@ def _undo_step(step: dict) -> str:
                 message(i18n.t("restore.skip.changed", name=path.name,
                                fields=", ".join(sorted(changed))))
                 return "skipped"
+            if not _same_file_state(step, path):
+                # Same tags, different file: another recording took the path.
+                message(i18n.t("restore.skip.replaced", name=path.name))
+                return "skipped"
+            operation = journal.begin("tags", path=str(path),
+                                      before=dict(step["current"]),
+                                      after=dict(step["values"]))
             write_tags(path, step["values"])
-            journal.record_tags(path, step["current"], step["values"])
+            journal.complete("tags", operation, path=str(path),
+                             before=dict(step["current"]),
+                             after=dict(step["values"]),
+                             state=journal.file_state(path))
             message(i18n.t("restore.ok.tags", name=path.name))
             return "done"
 
@@ -135,8 +161,9 @@ def _undo_step(step: dict) -> str:
             if not _copy_unchanged(step["original"], copy):
                 message(i18n.t("restore.skip.modified", name=copy.name))
                 return "skipped"
+            operation = journal.begin("rmfile", path=str(copy))
             copy.unlink()
-            journal.record("rmfile", path=str(copy))
+            journal.complete("rmfile", operation, path=str(copy))
             message(i18n.t("restore.ok.copy", name=copy.name))
             return "done"
 
@@ -153,14 +180,23 @@ def _undo_step(step: dict) -> str:
                 message(i18n.t("restore.skip.exists", name=target.name))
                 return "skipped"
             target.parent.mkdir(parents=True, exist_ok=True)
+            operation = journal.begin(step["kind"], source=str(source),
+                                      target=str(target), mode="move")
             _no_clobber_move(source, target)
-            journal.record_move(step["kind"], source, target, mode="move")
+            journal.complete(step["kind"], operation, source=str(source),
+                             target=str(target), mode="move",
+                             state=journal.file_state(target))
             message(i18n.t("restore.ok.move", name=source.name))
             return "done"
+    except journal.JournalCompletionError as error:
+        journal.fail("restore", operation, error,
+                     source=str(step.get("source") or step.get("path") or ""))
+        message(i18n.t("journal.error.stopped"))
+        message(i18n.t("task.error.file", name=_shown_name(step), error=error))
+        return "error"
     except Exception as error:
-        journal.record_failure("restore", error,
-                               source=str(step.get("source")
-                                          or step.get("path") or ""))
+        journal.fail("restore", operation, error,
+                     source=str(step.get("source") or step.get("path") or ""))
         message(i18n.t("task.error.file", name=_shown_name(step), error=error))
         return "error"
 
@@ -202,16 +238,33 @@ def cmd_restore(args: CmdArgs) -> int:
                        known=journal.SCHEMA))
         return 2
 
+    # The restore writes its own journal; marking it keeps a second restore
+    # from picking it up as the next normal undo candidate.
+    journal.mark_restore(path)
+
     events = journal.plan_restore(path)
     banner(i18n.t("task.title.restore"), not args.apply)
     message(i18n.t("task.label.journal", value=path))
     message(i18n.t("task.label.events", value=len(events)))
     message()
 
+    # A damaged journal is reported, never silently shortened: a plan built
+    # from the readable remainder could undo the wrong half of a run.
+    broken = journal.damage(path)
+    if broken:
+        message(i18n.t("journal.damaged", count=len(broken)))
+    pending = journal.unresolved(path)
+    if pending:
+        message(i18n.t("journal.unresolved", count=len(pending)))
+    gaps = journal.identity_gaps(path)
+    if gaps:
+        message(i18n.t("journal.legacy", count=gaps))
+
     keep_copies = bool(getattr(args, "keep_copies", False))
     cancel = getattr(args, "cancel", NO_CANCEL)
     steps: list[dict] = []
     skipped = 0
+    kept = 0
 
     if not events:
         message(i18n.t("restore.nothing"))
@@ -258,8 +311,12 @@ def cmd_restore(args: CmdArgs) -> int:
                 continue
             current = {str(key): str(value)
                        for key, value in (event.get("after") or {}).items()}
+            if not _tag_writer_available():
+                message(i18n.t("restore.error.tag_writer"))
+                return 2
             steps.append({"op": "tags", "path": target, "values": values,
-                          "current": current, "backup": now(target)})
+                          "current": current, "backup": now(target),
+                          "state": event.get("state")})
             report_plan("tags", path=target,
                         changes={key: (current.get(key, ""), value)
                                  for key, value in values.items()})
@@ -273,7 +330,7 @@ def cmd_restore(args: CmdArgs) -> int:
             copy = Path(str(event.get("target", "")))
             if keep_copies:
                 message(i18n.t("restore.skip.keep_copy", name=copy.name))
-                skipped += 1
+                kept += 1
                 continue
             if not exists(copy):
                 message(i18n.t("restore.skip.missing", name=copy.name))
@@ -297,9 +354,14 @@ def cmd_restore(args: CmdArgs) -> int:
                 message(i18n.t("restore.skip.missing", name=target.name))
                 skipped += 1
                 continue
-            if (target.is_file()
-                    and not _same_file_state({"state": event.get("state")}, target)):
-                message(i18n.t("restore.skip.replaced", name=target.name))
+            # Check the *simulated* origin: in a chain A -> B -> C the file
+            # that has to go back to A lies at C right now, not at B.  The
+            # step itself still moves from ``target``, because the earlier
+            # undo steps put the file back there before it runs.
+            current = now(target)
+            if (current.is_file()
+                    and not _same_file_state({"state": event.get("state")}, current)):
+                message(i18n.t("restore.skip.replaced", name=current.name))
                 skipped += 1
                 continue
             if exists(source):
@@ -339,6 +401,7 @@ def cmd_restore(args: CmdArgs) -> int:
         message(i18n.t("restore.undoing", count=planned))
         done_count = 0
         late_skipped = 0
+        kept = 0
 
         for index, step in enumerate(steps, start=1):
             try:
@@ -349,6 +412,8 @@ def cmd_restore(args: CmdArgs) -> int:
             outcome = _undo_step(step)
             if outcome == "done":
                 done_count += 1
+            elif outcome == "kept":
+                kept += 1
             elif outcome == "skipped":
                 late_skipped += 1
             else:
@@ -362,6 +427,6 @@ def cmd_restore(args: CmdArgs) -> int:
             {"changed": changed, "skipped": skipped, "total": len(events)},
             changed=changed, errors=errors, applied=args.apply)
     report_stats("restore", files=len(events), changed=changed, skipped=skipped,
-                 errors=errors, applied=bool(args.apply),
+                 errors=errors, applied=bool(args.apply), kept=kept,
                  backup=str(backup_folder) if backup_folder else "")
     return 1 if errors else 0

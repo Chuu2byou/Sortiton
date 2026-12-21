@@ -33,6 +33,18 @@ DE: dict[str, str] = {
     "journal.error.write": ("  WARNUNG: Das Journal konnte nicht geschrieben werden "
                             "({error}) - dieser Lauf ist möglicherweise nicht vollständig "
                             "rückgängig zu machen."),
+    "journal.error.intent": ("  FEHLER: Die Absicht für '{op}' konnte nicht gespeichert "
+                             "werden - die Datei bleibt unverändert."),
+    "journal.error.complete": ("  FEHLER: Der Abschluss für '{op}' konnte nicht gespeichert "
+                               "werden - der Lauf wird gestoppt."),
+    "journal.error.stopped": ("  Lauf gestoppt: Der Abschluss der letzten Änderung ist nicht "
+                              "im Journal gespeichert. Die Absicht bleibt sichtbar."),
+    "journal.unresolved": ("  HINWEIS: {count} offene Absicht(en) ohne Abschluss - "
+                           "nicht automatisch rückgängig gemacht."),
+    "journal.damaged": ("  WARNUNG: Das Journal enthält {count} unlesbare Zeile(n); "
+                        "der Plan ist möglicherweise unvollständig."),
+    "journal.legacy": ("  HINWEIS: {count} Eintrag/Einträge ohne belegte Dateiidentität "
+                       "(älteres Journal) - der Inhalt am Pfad wird nicht geprüft."),
     "cli.log_file": "  Protokoll: {path}",
     "cli.scan.help": "Dateien, Alben und Künstler zählen (ändert nichts)",
     "cli.scan.folder": "Musikordner (rekursiv)",
@@ -91,6 +103,9 @@ DE: dict[str, str] = {
     "export.error.outdir": "  FEHLER: Ausgabeordner {path} lässt sich nicht anlegen: {error}",
     "export.error.no_files": "  FEHLER: Keine Audiodateien gefunden.",
     "export.error.write": "  FEHLER: Schreiben in {path} nicht möglich: {error}",
+    "export.error.rollback": ("  FEHLER: Die Veröffentlichung ist fehlgeschlagen ({error}) und "
+                              "die Rücknahme ebenfalls. Die Sicherung des vorherigen Berichts "
+                              "bleibt erhalten: {path}"),
     "export.error.manifest_conflict": ("  FEHLER: {path} gehört nicht zu Sortiton "
                                        "und bleibt unverändert."),
     "cli.export.report_lang": "Sprache der Berichte (Standard: wie die Oberfläche)",
@@ -449,6 +464,12 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "task.scan.done": "  {files} Dateien · {albums} Alben · {artists} Künstler",
     "task.tags.done": "  Fertig. Dateien mit Änderungen: {changed} / {total}",
     "task.rename.done": "  Umbenannt: {renamed}   Bereits korrekt/übersprungen: {skipped}",
+    "task.rename.stale": ("  Lauf gestoppt: Der Plan ist veraltet - '{name}' wurde "
+                          "seit der Vorschau geändert oder entfernt."),
+    "task.rename.changed": "die Datei wurde seit der Vorschau geändert: {name}",
+    "task.rename.conflict": "das Ziel ist inzwischen belegt: {name}",
+    "task.rename.partial": ("  Teilweise ausgeführt: {done} von {total} Schritten; "
+                            "die übrigen Dateien blieben unverändert."),
     "task.sort.done": "  Verarbeitet: {done} / {total}   Übersprungen: {skipped}",
     "task.placed": "  Einsortiert: {count}",
     "task.copied": "  Kopiert: {count}",
@@ -827,6 +848,7 @@ vocaloid = Vocaloid
     "gui.result.planned": "Änderungen geplant",
     "gui.result.analysed": "Dateien analysiert",
     "gui.result.skipped": "übersprungen",
+    "gui.result.kept": "behalten (ausdrücklich gewählt)",
     "gui.result.errors": "Fehler",
     "gui.result.tags_changed": "Tags bereinigt",
     "gui.result.copied": "Dateien kopiert",
@@ -876,6 +898,8 @@ vocaloid = Vocaloid
     "restore.error.no_journal": "  FEHLER: kein Journal gefunden (nichts rückgängig zu machen).",
     "restore.error.schema": ("  FEHLER: Dieses Journal stammt von einem neueren Sortiton "
                              "({version}; diese Version kennt {known})."),
+    "restore.error.tag_writer": ("  FEHLER: Für Tag-Schritte wird mutagen oder ffmpeg "
+                                 "benötigt; reine Umbenennungen brauchen keins."),
     "restore.nothing": "  Das Journal enthält keine Änderungen.",
     "restore.undoing": "  {count} Änderungen werden zurückgenommen …",
     "restore.remove_copy": "  Kopie entfernen: {name}",

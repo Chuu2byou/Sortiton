@@ -76,6 +76,10 @@ Default: `%artist% - %title%`. `sortiton <command> --help` lists all options.
   keeps its names and tags. With `--move` the source is sorted away.
 - Target cannot be the source or a subfolder; a parent is allowed.
 - `SORTITON_FOLDER` and `SORTITON_TARGET` preset the GUI folders.
+- `rename` plans the whole run before it starts: the preview shows the same
+  paths in the same order as the run, including names that an earlier step
+  frees (`A -> C`, then `B -> A`). A file that changed after the preview stops
+  the run instead of being renamed under the old plan.
 
 ## Custom rules (`my_rules.ini`)
 
@@ -108,6 +112,11 @@ Use `--fingerprint` for duplicate reports (needs `fpcalc`) or `--jsonl` for
 raw tags. The answer comes back as an INI block and a `path;field;old;new` CSV
 for `sortiton fixes`.
 
+Reports are staged first and published together with their manifest. A failed
+publication restores the previous report set; if even that fails, the backup
+folder is kept and its path is reported. A file that appears in the output
+folder after the name was chosen keeps its bytes.
+
 ## Duplicates
 
 `sortiton dedupe ~/Music` previews exact duplicates; `--apply` moves them to
@@ -120,6 +129,15 @@ matches artist, title, album and duration and needs mutagen or ffprobe.
 Runs create logs and journals in `logs/`. Backups are on by default in the GUI;
 use `--backup` on the CLI. `sortiton restore --list` lists undoable runs,
 `sortiton restore --apply` reverses the last run that actually changed something.
+
+Every change is announced in the journal before the file is touched and
+confirmed afterwards. If the intent cannot be stored, the file stays unchanged;
+if the completion cannot be stored, the run stops and reports it instead of
+claiming success. An intent without a completion (a run that was killed in
+between) is shown by `restore` but never undone automatically. Journals from
+older versions stay readable; entries without a recorded file identity are
+marked as such. A restore writes its own journal and is never offered as the
+next normal undo.
 
 ## Environment variables
 

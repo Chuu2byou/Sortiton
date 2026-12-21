@@ -19,7 +19,6 @@ from .tasks import (cmd_all, cmd_rename, cmd_restore, cmd_rules, cmd_scan, cmd_s
 PATTERN_DEFAULT = _PATTERN_DEFAULT
 
 READ_COMMANDS = frozenset({"tags", "rename", "sort", "scan", "all"})
-WRITE_COMMANDS = frozenset({"restore"})
 #: Commands that write tags and require mutagen or ffmpeg.
 TAG_WRITE_COMMANDS = frozenset({"tags", "all"})
 
@@ -109,11 +108,11 @@ def main() -> int:
         if args.command in READ_COMMANDS:
             requirements.append(external.Requirement(
                 (external.MUTAGEN, external.FFPROBE)))
-        if getattr(args, "apply", False) and (
-                args.command in WRITE_COMMANDS
-                or args.command in TAG_WRITE_COMMANDS):
+        if getattr(args, "apply", False) and args.command in TAG_WRITE_COMMANDS:
             requirements.append(external.Requirement(
                 (external.MUTAGEN, external.FFMPEG)))
+        # ``restore`` decides per planned step: a pure move undo needs neither
+        # mutagen nor ffmpeg, so the dependency is checked inside the command.
         lacking = [item for item in requirements
                    if not any(external.available(tool) for tool in item.any_of)]
         if lacking:

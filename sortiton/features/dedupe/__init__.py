@@ -258,8 +258,12 @@ def cmd_dedupe(args: CmdArgs) -> int:
                                               name=_relative(root, source)))
                         continue
                     target.parent.mkdir(parents=True, exist_ok=True)
+                    operation = journal.begin("dedupe", source=str(source),
+                                              target=str(target), mode="move")
                     move_no_clobber(source, target)
-                    journal.record_move("dedupe", source, target, mode="move")
+                    journal.complete("dedupe", operation, source=str(source),
+                                     target=str(target), mode="move",
+                                     state=journal.file_state(target))
                     done += 1
                     output.message(i18n.t("task.ok",
                                           name=_relative(root, source)))

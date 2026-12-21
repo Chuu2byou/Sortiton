@@ -21,7 +21,7 @@ from ..rules import snapshot as rules_snapshot
 from ..settings import resolve_track_format
 from ..tags import TAG_FIELDS, probe_many, write_tags
 from ..backup import backup_files
-from .common import CmdArgs, _check_task_paths, _copy_tree, _finish
+from .common import (CmdArgs, _check_task_paths, _copy_tree, _finish)
 
 #: ``1``, ``01`` or ``3/12`` - only these forms are normalised.
 _NUMBER_RE = re.compile(r"^(\d+)(?:/\d+)?$")
@@ -119,17 +119,33 @@ def apply_tag_plan(plan: list[tuple[Path, dict, dict]], cancel,
     def store(path: Path, before: dict, diff: dict) -> None:
         nonlocal done_count, errors
         old = {key: before[key] for key in diff} if before else {}
+        operation = ""
         try:
             cancel.check()
+            # The intent has to be durable before the file changes: without it
+            # a later restore could not know that this file was touched.
+            operation = journal.begin("tags", path=str(path), before=old,
+                                      after=dict(diff))
             write_tags(path, diff)
-            journal.record_tags(path, old, diff)
+            journal.complete("tags", operation, path=str(path), before=old,
+                             after=dict(diff), state=journal.file_state(path))
             with lock:
                 done_count += 1
                 message(i18n.t("task.ok", name=path.name))
         except Cancelled:
             raise
+        except journal.JournalCompletionError as error:
+            # The file is changed but the completion is missing: stop the run
+            # and report it instead of counting the file as done.
+            journal.fail("tags", operation, error, path=str(path), before=old)
+            with lock:
+                errors += 1
+                if failed is not None:
+                    failed.append(path)
+                message(i18n.t("journal.error.stopped"))
+                message(i18n.t("task.error.file", name=path.name, error=error))
         except Exception as error:
-            journal.record_failure("tags", error, path=str(path), before=old)
+            journal.fail("tags", operation, error, path=str(path), before=old)
             with lock:
                 errors += 1
                 if failed is not None:

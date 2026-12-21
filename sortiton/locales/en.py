@@ -31,6 +31,18 @@ EN: dict[str, str] = {
                            "was changed, because the run could not be undone."),
     "journal.error.write": ("  WARNING: the journal could not be written ({error}) - "
                             "this run may not be fully undoable."),
+    "journal.error.intent": ("  ERROR: the intent for '{op}' could not be stored - "
+                             "the file is left unchanged."),
+    "journal.error.complete": ("  ERROR: the completion for '{op}' could not be stored - "
+                               "the run is stopped."),
+    "journal.error.stopped": ("  Run stopped: the completion of the last change is not "
+                              "stored in the journal. The intent stays visible."),
+    "journal.unresolved": ("  NOTE: {count} open intent(s) without a completion - "
+                           "not undone automatically."),
+    "journal.damaged": ("  WARNING: the journal contains {count} unreadable line(s); "
+                        "the plan may be incomplete."),
+    "journal.legacy": ("  NOTE: {count} entry/entries without a proven file identity "
+                       "(older journal) - the content at the path is not checked."),
     "cli.log_file": "  Log file: {path}",
     "cli.scan.help": "count files, albums and artists (nothing is changed)",
     "cli.scan.folder": "music folder (recursive)",
@@ -89,6 +101,8 @@ EN: dict[str, str] = {
     "export.error.outdir": "  ERROR: cannot create the output folder {path}: {error}",
     "export.error.no_files": "  ERROR: no audio files found.",
     "export.error.write": "  ERROR: cannot write into {path}: {error}",
+    "export.error.rollback": ("  ERROR: publication failed ({error}) and the rollback failed "
+                              "as well. The backup of the previous report is kept: {path}"),
     "export.error.manifest_conflict": ("  ERROR: {path} does not belong to Sortiton "
                                        "and is left unchanged."),
     "cli.export.report_lang": "report language (default: the interface language)",
@@ -436,6 +450,12 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "task.scan.done": "  {files} files · {albums} albums · {artists} artists",
     "task.tags.done": "  Done. Files changed: {changed} / {total}",
     "task.rename.done": "  Renamed: {renamed}   Already correct/skipped: {skipped}",
+    "task.rename.stale": ("  Run stopped: the plan is stale - '{name}' was changed "
+                          "or removed since the preview."),
+    "task.rename.changed": "the file changed since the preview: {name}",
+    "task.rename.conflict": "the target is occupied now: {name}",
+    "task.rename.partial": ("  Partly executed: {done} of {total} steps; the "
+                            "remaining files were left unchanged."),
     "task.sort.done": "  Processed: {done} / {total}   Skipped: {skipped}",
     "task.placed": "  Placed: {count}",
     "task.copied": "  Copied: {count}",
@@ -810,6 +830,7 @@ vocaloid = Vocaloid
     "gui.result.planned": "changes planned",
     "gui.result.analysed": "files analysed",
     "gui.result.skipped": "skipped",
+    "gui.result.kept": "kept (explicitly chosen)",
     "gui.result.errors": "errors",
     "gui.result.tags_changed": "tags cleaned",
     "gui.result.copied": "files copied",
@@ -858,6 +879,8 @@ vocaloid = Vocaloid
     "restore.error.no_journal": "  ERROR: no journal found (nothing to undo).",
     "restore.error.schema": ("  ERROR: this journal comes from a newer Sortiton "
                              "({version}; this build knows {known})."),
+    "restore.error.tag_writer": ("  ERROR: tag steps need mutagen or ffmpeg; "
+                                 "pure renames need neither."),
     "restore.nothing": "  The journal contains no changes.",
     "restore.undoing": "  Undoing {count} changes …",
     "restore.remove_copy": "  remove copy: {name}",

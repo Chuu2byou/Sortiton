@@ -96,19 +96,31 @@ def _copy_tree(files: list[Path], root: Path, target: Path, apply: bool,
         nonlocal errors
         cancel.check()
         destination = mapping[path]
+        operation = ""
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             cancel.check()
+            operation = journal.begin("copy", source=str(path),
+                                      target=str(destination), mode="copy")
             _no_clobber_copy(path, destination)
-            journal.record_move("copy", path, destination, mode="copy")
+            journal.complete("copy", operation, source=str(path),
+                             target=str(destination), mode="copy",
+                             state=journal.file_state(destination))
             with lock:
                 mapping[path] = destination
                 message(f"  {path.name}  ->  {_target_name(target, destination)}")
         except Cancelled:
             raise
+        except journal.JournalCompletionError as error:
+            journal.fail("copy", operation, error, source=str(path),
+                         target=str(destination))
+            with lock:
+                errors += 1
+                message(i18n.t("journal.error.stopped"))
+                message(i18n.t("task.error.file", name=path.name, error=error))
         except Exception as error:
-            journal.record_failure("copy", error, source=str(path),
-                                   target=str(destination))
+            journal.fail("copy", operation, error, source=str(path),
+                         target=str(destination))
             with lock:
                 errors += 1
                 message(i18n.t("task.error.file", name=path.name, error=error))

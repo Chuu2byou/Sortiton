@@ -143,6 +143,13 @@ def cmd_fixes(args: CmdArgs) -> int:
                 _write(action)
                 done += 1
                 output.message(i18n.t("task.ok", name=action.path.name))
+            except journal.JournalCompletionError as error:
+                journal.record_failure("tags", error, path=str(action.path),
+                                       before={action.field: action.current})
+                errors += 1
+                output.message(i18n.t("journal.error.stopped"))
+                output.message(i18n.t("task.error.file", name=action.path.name,
+                                      error=error))
             except Exception as error:  # noqa: BLE001 - one file must not stop the rest
                 journal.record_failure("tags", error, path=str(action.path),
                                        before={action.field: action.current})
@@ -225,10 +232,15 @@ def _prepare(rows: list[parse.FixRow], root: Path | None
 
 
 def _write(action: _Action) -> None:
-    """Write one correction and remember it in the journal (after the write)."""
-    write_tags(action.path, {action.field: action.new})
-    journal.record_tags(action.path, {action.field: action.current},
-                        {action.field: action.new})
+    """Write one correction: intent before the write, completion after it."""
+    before = {action.field: action.current}
+    after = {action.field: action.new}
+    operation = journal.begin("tags", path=str(action.path), before=before,
+                              after=after)
+    write_tags(action.path, after)
+    journal.complete("tags", operation, path=str(action.path), before=before,
+                     after=after, state=journal.file_state(action.path))
+
 
 
 def _finish(changed: int, skipped: int, total: int, errors: int, args: CmdArgs) -> None:
