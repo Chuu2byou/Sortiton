@@ -209,6 +209,27 @@ def test_tool_path_fields_follow_every_folder_role(qt_app) -> None:
 
 def test_preview_fills_table_and_enables_write(qt_app, window, tmp_path) -> None:
     """A preview run reports its plan and unlocks the write button."""
+    import unittest.mock as mock
+
+    from sortiton.tasks import tags as tag_tasks
+
+    source = tmp_path / "music"
+    source.mkdir()
+    (source / "track.mp3").write_bytes(b"not audio")
+    tags = {"artist": "Artist ", "album_artist": "", "album": "",
+            "title": "Song", "genre": ""}
+
+    window._pages["tags"]["source"].setText(str(source))
+    with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]):
+        run_and_wait(qt_app, window, "tags")
+
+    assert window._preview_summary.text()
+    assert window._pages["tags"]["execute"].isEnabled()
+
+
+def test_unreadable_files_do_not_unlock_the_write_button(qt_app, window,
+                                                         tmp_path) -> None:
+    """A run where no file could be read is a failure, not a clean library."""
     source = tmp_path / "music"
     source.mkdir()
     (source / "track.mp3").write_bytes(b"not audio")
@@ -216,8 +237,9 @@ def test_preview_fills_table_and_enables_write(qt_app, window, tmp_path) -> None
     window._pages["tags"]["source"].setText(str(source))
     run_and_wait(qt_app, window, "tags")
 
-    assert window._preview_summary.text()
-    assert window._pages["tags"]["execute"].isEnabled()
+    assert not window._pages["tags"]["execute"].isEnabled()
+    assert window._last_result_values.get("unreadable") == 1
+    assert window._last_result_values.get("errors") == 1
 
 
 def test_editing_inputs_invalidates_preview(qt_app, window, tmp_path) -> None:
@@ -1083,3 +1105,205 @@ def test_tools_write_aborts_when_csv_changes_during_confirmation(
     check("the stale preview is reported", bool(warnings), str(warnings))
     check("the preview is marked stale again",
           not window._preview_ready("tools"))
+
+
+def test_rename_write_uses_the_confirmed_plan(qt_app, window, tmp_path) -> None:
+    """The window hands the previewed rename steps to the run.
+
+    The regression: the run planned again from the form values, so it could
+    pick other paths than the preview the user confirmed.
+    """
+    import unittest.mock as mock
+
+    source = tmp_path / "music"
+    source.mkdir()
+    (source / "A.mp3").write_bytes(b"first")
+    (source / "B.mp3").write_bytes(b"second")
+    widgets = window._pages["rename"]
+    widgets["source"].setText(str(source))
+    widgets["pattern"].setText("%title%")
+
+    from sortiton.tasks import rename as rename_module
+    tags = [{"artist": "Artist", "album_artist": "", "album": "", "title": "C",
+             "genre": "", "track": "", "disc": "", "year": ""},
+            {"artist": "Artist", "album_artist": "", "album": "", "title": "A",
+             "genre": "", "track": "", "disc": "", "year": ""}]
+    with mock.patch.object(rename_module, "probe_many", return_value=tags):
+        run_and_wait(qt_app, window, "rename")
+
+    steps = window._plan_steps["rename"]
+    assert [(os.path.basename(step["source"]), os.path.basename(step["target"]))
+            for step in steps] == [("A.mp3", "C.mp3"), ("B.mp3", "A.mp3")]
+
+    started: list[object] = []
+    with mock.patch.object(window, "_start",
+                           side_effect=lambda *args: started.append(args)), \
+            mock.patch.object(window, "_confirm_write", return_value=True):
+        window._run_core("rename", True)
+
+    assert started, "the run was not started"
+    args = started[0][3]
+    assert args.plan == steps
+
+
+def test_rename_write_is_refused_when_a_file_changed_after_the_preview(
+        qt_app, window, tmp_path) -> None:
+    """A file changed in a subfolder stops the run despite the cached signature.
+
+    The regression: the write permission rested on a cached folder
+    fingerprint, so a change inside the tree could stay unnoticed.
+    """
+    import unittest.mock as mock
+
+    source = tmp_path / "music"
+    sub = source / "sub"
+    sub.mkdir(parents=True)
+    track = sub / "old.mp3"
+    track.write_bytes(b"original")
+    widgets = window._pages["rename"]
+    widgets["source"].setText(str(source))
+    widgets["pattern"].setText("%title%")
+
+    from sortiton.tasks import rename as rename_module
+    tags = [{"artist": "Artist", "album_artist": "", "album": "", "title": "new",
+             "genre": "", "track": "", "disc": "", "year": ""}]
+    with mock.patch.object(rename_module, "probe_many", return_value=tags):
+        run_and_wait(qt_app, window, "rename")
+    assert window._preview_ready("rename")
+
+    # The folder's own timestamp stays the same; only the file inside changes.
+    folder_stat = source.stat()
+    track.write_bytes(b"changed-content")
+    os.utime(track, ns=(track.stat().st_atime_ns, track.stat().st_mtime_ns))
+    os.utime(source, ns=(folder_stat.st_atime_ns, folder_stat.st_mtime_ns))
+
+    started: list[object] = []
+    warnings: list[str] = []
+    with mock.patch.object(window, "_start",
+                           side_effect=lambda *args: started.append(args)), \
+            mock.patch.object(window, "_warn",
+                              side_effect=lambda title, _text: warnings.append(title)):
+        window._run_core("rename", True)
+
+    assert not started, "the stale preview started a run"
+    assert warnings, "the stale preview was not reported"
+
+
+def test_rename_apply_from_the_window_uses_the_previewed_paths(
+        qt_app, window, tmp_path) -> None:
+    """End to end: preview, confirm, run - the files land on the previewed names."""
+    import unittest.mock as mock
+
+    source = tmp_path / "music"
+    source.mkdir()
+    (source / "A.mp3").write_bytes(b"first")
+    (source / "B.mp3").write_bytes(b"second")
+    widgets = window._pages["rename"]
+    widgets["source"].setText(str(source))
+    # A target left over from another test would turn this into a copy run.
+    widgets["target"].setText("")
+    widgets["pattern"].setText("%title%")
+
+    from sortiton.tasks import rename as rename_module
+    tags = [{"artist": "Artist", "album_artist": "", "album": "", "title": "C",
+             "genre": "", "track": "", "disc": "", "year": ""},
+            {"artist": "Artist", "album_artist": "", "album": "", "title": "A",
+             "genre": "", "track": "", "disc": "", "year": ""}]
+    with mock.patch.object(rename_module, "probe_many", return_value=tags):
+        run_and_wait(qt_app, window, "rename")
+    previewed = [(os.path.basename(step["source"]),
+                  os.path.basename(step["target"]))
+                 for step in window._plan_steps["rename"]]
+    assert previewed == [("A.mp3", "C.mp3"), ("B.mp3", "A.mp3")]
+
+    with mock.patch.object(window, "_confirm_write", return_value=True):
+        run_and_wait(qt_app, window, "rename", execute=True)
+
+    assert (source / "C.mp3").read_bytes() == b"first"
+    assert (source / "A.mp3").read_bytes() == b"second"
+    assert not list(source.glob("* (2).mp3"))
+
+
+def test_signature_does_not_walk_the_folder_on_the_gui_thread(
+        qt_app, window, tmp_path) -> None:
+    """Typing in a path field must not walk the library in the GUI thread.
+
+    The regression: ``_signature`` hashed the whole folder on every keystroke,
+    which made typing lag by hundreds of milliseconds on a large library.
+    """
+    import unittest.mock as mock
+
+    import threading
+
+    source = tmp_path / "music"
+    source.mkdir()
+    (source / "track.mp3").write_bytes(b"audio")
+    window._pages["tags"]["source"].setText(str(source))
+    qt_app.processEvents()
+    # The field change already queued a walk; let it finish before measuring.
+    assert window._fingerprints.wait_idle(10)
+    qt_app.processEvents()
+
+    # A folder the window has not seen yet: the next signature must queue it.
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    (fresh / "track.mp3").write_bytes(b"audio")
+    threads: list[str] = []
+    with mock.patch.object(
+            window, "_hash_folder",
+            side_effect=lambda folder: threads.append(
+                threading.current_thread().name) or "x"):
+        window._pages["tags"]["source"].setText(str(fresh))
+        window._signature("tags")
+        window._signature("tags")
+        assert threading.current_thread().name not in threads, \
+            "the folder was walked in the GUI thread"
+        assert window._fingerprints.wait_idle(10)
+
+    # The walk happens in the background and reports back through a signal.
+    assert window._fingerprints.wait_idle(10)
+    qt_app.processEvents()
+    assert threads, "the folder was never walked"
+
+
+def test_background_fingerprint_invalidates_a_preview_of_a_changed_subfolder(
+        qt_app, window, tmp_path) -> None:
+    """A change the cheap stat cannot see still invalidates the preview."""
+    source = tmp_path / "music"
+    sub = source / "sub"
+    sub.mkdir(parents=True)
+    track = sub / "track.mp3"
+    track.write_bytes(b"original")
+    window._pages["tags"]["source"].setText(str(source))
+    qt_app.processEvents()
+    # The first signature queues the walk; the second one sees its result.
+    window._signature("tags")
+    assert window._fingerprints.wait_idle(10)
+    qt_app.processEvents()
+    before = window._signature("tags")
+
+    # Same folder timestamp, same file size - only the content differs.
+    folder_stat = source.stat()
+    track.write_bytes(b"modified")
+    os.utime(track, ns=(track.stat().st_atime_ns, track.stat().st_mtime_ns))
+    os.utime(source, ns=(folder_stat.st_atime_ns, folder_stat.st_mtime_ns))
+
+    window._fingerprints.request("folder", str(source), window._hash_folder)
+    assert window._fingerprints.wait_idle(10)
+    qt_app.processEvents()
+    assert window._signature("tags") != before
+
+
+def test_fingerprint_runner_coalesces_a_burst_of_requests(qt_app) -> None:
+    """One walk per distinct path, not one per keystroke."""
+    from sortiton.gui_qt.runner import FingerprintRunner
+
+    runner = FingerprintRunner()
+    seen: list[str] = []
+    runner.done.connect(lambda _kind, path, _value: seen.append(path))
+    for _ in range(20):
+        runner.request("folder", "/music", lambda path: "x")
+    assert runner.wait_idle(10)
+    qt_app.processEvents()
+    assert seen == ["/music"], seen
+    runner.stop()

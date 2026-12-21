@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,8 +14,8 @@ from ..config import COPY_WORKERS
 from ..core_features import core_feature
 from ..fileops import copy_new, move_no_clobber
 from ..files import free_target
-from ..output import (SUMMARY_LINE as _SUMMARY_LINE, message, progress,
-                      submit_with_context, summary_box)
+from ..output import (SUMMARY_LINE as _SUMMARY_LINE, bounded_submit, message,
+                      progress, summary_box)
 from ..paths import PathProblem, check_core_paths
 
 CmdArgs = argparse.Namespace | SimpleNamespace
@@ -49,6 +49,23 @@ def _no_clobber_copy(source: Path, target: Path) -> None:
 def _no_clobber_move(source: Path, target: Path) -> None:
     """Move ``source`` to ``target`` only when the name is still free."""
     move_no_clobber(source, target)
+
+
+def _existing_copies(mapping: dict[Path, Path]) -> list[Path]:
+    """The copies of a mapping that really exist on disk."""
+    return [destination for destination in mapping.values() if destination.is_file()]
+
+
+def _report_partial_copies(target: Path, copies: list[Path]) -> None:
+    """Name the copies a stopped run already left behind.
+
+    A backup that fails after the copies exist is not a harmless refusal: the
+    target folder already holds files.  Saying so (with the folder and the
+    count) keeps the user from assuming nothing happened.
+    """
+    if not copies:
+        return
+    message(i18n.t("task.copy.partial", count=len(copies), path=target))
 
 
 def _target_name(target: Path, path: Path) -> str:
@@ -96,33 +113,44 @@ def _copy_tree(files: list[Path], root: Path, target: Path, apply: bool,
         nonlocal errors
         cancel.check()
         destination = mapping[path]
+        operation = ""
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             cancel.check()
+            operation = journal.begin("copy", source=str(path),
+                                      target=str(destination), mode="copy")
             _no_clobber_copy(path, destination)
-            journal.record_move("copy", path, destination, mode="copy")
+            journal.complete("copy", operation, source=str(path),
+                             target=str(destination), mode="copy",
+                             state=journal.file_state(destination))
             with lock:
                 mapping[path] = destination
                 message(f"  {path.name}  ->  {_target_name(target, destination)}")
         except Cancelled:
             raise
+        except journal.JournalCompletionError as error:
+            journal.fail("copy", operation, error, source=str(path),
+                         target=str(destination))
+            with lock:
+                errors += 1
+                message(i18n.t("journal.error.stopped"))
+                message(i18n.t("task.error.file", name=path.name, error=error))
         except Exception as error:
-            journal.record_failure("copy", error, source=str(path),
-                                   target=str(destination))
+            journal.fail("copy", operation, error, source=str(path),
+                         target=str(destination))
             with lock:
                 errors += 1
                 message(i18n.t("task.error.file", name=path.name, error=error))
 
     pool = ThreadPoolExecutor(max_workers=COPY_WORKERS)
-    futures = [submit_with_context(pool, copy, path) for path in files]
+    futures = bounded_submit(pool, copy, files)
     try:
-        for done, future in enumerate(as_completed(futures), start=1):
+        for done, (_path, future) in enumerate(futures, start=1):
             cancel.check()
             future.result()
             progress(done, len(files), i18n.t("task.progress.copying"))
     except Cancelled:
-        for future in futures:
-            future.cancel()
+        futures.cancel()
         raise
     finally:
         pool.shutdown(wait=True)

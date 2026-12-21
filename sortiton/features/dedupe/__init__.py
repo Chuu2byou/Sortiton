@@ -1,9 +1,11 @@
 """The dedupe feature: move duplicate audio files into ``.duplicates``.
 
 The default mode compares the file content, so it can only ever move byte-for-byte
-identical files.  ``--by tags`` is deliberately opt-in: it groups files with the
-same artist, title, album and duration, which may also catch different encodings
-of the same recording.
+identical files.  ``--by tags`` is deliberately opt-in and a heuristic: it groups
+files with the same artist, title, album and duration, which may also catch
+different encodings of the same recording - and may miss duplicates whose tags
+differ.  The run says so before it moves anything, and nothing is ever deleted
+automatically.
 
 Nothing is ever deleted.  Every move is written to the journal, so
 ``sortiton restore`` brings the files back.
@@ -13,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ... import external, i18n, journal, output
@@ -49,21 +51,19 @@ def _content_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[t
 
     by_digest: dict[str, list[Path]] = defaultdict(list)
     pool = ThreadPoolExecutor(max_workers=READ_WORKERS)
-    futures = {output.submit_with_context(pool, content_digest, path): path
-               for group in candidates for path in group}
+    futures = output.bounded_submit(
+        pool, content_digest, [path for group in candidates for path in group])
     cancelled = False
     try:
-        for future in as_completed(futures):
+        for path, future in futures:
             cancel.check()
-            path = futures[future]
             try:
                 by_digest[future.result()].append(path)
             except OSError as error:
                 errors.append((path, error))
     except Cancelled:
         cancelled = True
-        for future in futures:
-            future.cancel()
+        futures.cancel()
         raise
     finally:
         pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
@@ -97,13 +97,11 @@ def _tag_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[tuple
     by_key: dict[tuple[str, str, str, int], list[tuple[Path, object]]] = defaultdict(list)
     errors: list[tuple[Path, Exception]] = []
     pool = ThreadPoolExecutor(max_workers=READ_WORKERS)
-    futures = {output.submit_with_context(pool, _tag_key, path): path
-               for path in files}
+    futures = output.bounded_submit(pool, _tag_key, files)
     cancelled = False
     try:
-        for future in as_completed(futures):
+        for path, future in futures:
             cancel.check()
-            path = futures[future]
             try:
                 result = future.result()
             except Exception as error:  # noqa: BLE001 - one broken file must not stop the run
@@ -115,8 +113,7 @@ def _tag_groups(files: list[Path], cancel) -> tuple[list[list[Path]], list[tuple
             by_key[key].append((path, info))
     except Cancelled:
         cancelled = True
-        for future in futures:
-            future.cancel()
+        futures.cancel()
         raise
     finally:
         pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
@@ -198,6 +195,10 @@ def cmd_dedupe(args: CmdArgs) -> int:
     output.banner(i18n.t("dedupe.title"), not args.apply)
     output.message(i18n.t("task.label.folder", value=root))
     output.message(i18n.t("dedupe.label.mode", value=i18n.t(f"dedupe.mode.{mode}")))
+    if mode == "tags":
+        # Tag mode is a heuristic: it may group different encodings of the same
+        # recording, so the user has to confirm the moves.
+        output.message(i18n.t("dedupe.mode.tags.hint"))
     output.message(i18n.t("dedupe.label.target",
                           value=str(root / DUPLICATES_DIR)))
 
@@ -258,8 +259,12 @@ def cmd_dedupe(args: CmdArgs) -> int:
                                               name=_relative(root, source)))
                         continue
                     target.parent.mkdir(parents=True, exist_ok=True)
+                    operation = journal.begin("dedupe", source=str(source),
+                                              target=str(target), mode="move")
                     move_no_clobber(source, target)
-                    journal.record_move("dedupe", source, target, mode="move")
+                    journal.complete("dedupe", operation, source=str(source),
+                                     target=str(target), mode="move",
+                                     state=journal.file_state(target))
                     done += 1
                     output.message(i18n.t("task.ok",
                                           name=_relative(root, source)))

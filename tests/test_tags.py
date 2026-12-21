@@ -314,3 +314,116 @@ def test_wav_tags_roundtrip_and_missing_value_is_not_success() -> None:
         with mock.patch.object(tags, "_write_mutagen", return_value=True):
             with pytest.raises(RuntimeError):
                 tags.write_tags(wav, {"title": "Nicht geschrieben"})
+
+
+def test_mutagen_verifies_the_temporary_copy_before_replacing() -> None:
+    """A failed read-back leaves the original bytes and no undo entry.
+
+    The regression: the values were checked only after ``os.replace``, so a
+    file could be changed while ``write_tags`` raised - and the caller then
+    recorded no undo entry for the changed file.
+    """
+    from sortiton import tags
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "song.mp3"
+        original = b"original-bytes"
+        path.write_bytes(original)
+
+        def writes_but_lies(temporary: Path, _updates: dict) -> None:
+            temporary.write_bytes(b"changed-bytes")
+
+        with mock.patch.object(tags, "_write_mutagen_inplace",
+                               side_effect=writes_but_lies), \
+                mock.patch.object(tags, "_verify_written",
+                                  side_effect=RuntimeError("read-back failed")):
+            with pytest.raises(RuntimeError):
+                tags._write_mutagen(path, {"artist": "New"})
+
+        check("the original bytes are unchanged", path.read_bytes() == original)
+        check("no temporary file is left", not list(Path(tmp).glob(".sortiton-*")))
+
+
+def test_ffmpeg_verifies_the_temporary_copy_before_replacing() -> None:
+    """The ffmpeg fallback checks the remuxed copy before publishing it."""
+    import subprocess
+
+    from sortiton import tags
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "song.mp3"
+        original = b"original-bytes"
+        path.write_bytes(original)
+
+        def fake_run(command, **_kwargs):
+            Path(command[-1]).write_bytes(b"remuxed-bytes")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(tags.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(tags, "_verify_written",
+                                  side_effect=RuntimeError("read-back failed")):
+            with pytest.raises(RuntimeError):
+                tags._write_ffmpeg(path, {"artist": "New"})
+
+        check("the original bytes are unchanged", path.read_bytes() == original)
+        check("no temporary file is left", not list(Path(tmp).glob(".sortiton-*")))
+
+
+def test_write_tags_falls_back_when_mutagen_verification_fails() -> None:
+    """A mutagen read-back failure falls back to ffmpeg instead of publishing."""
+    from sortiton import tags
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "song.mp3"
+        path.write_bytes(b"original-bytes")
+        calls: list[str] = []
+
+        def mutagen(path_arg: Path, _updates: dict) -> bool:
+            calls.append("mutagen")
+            raise RuntimeError("mutagen read-back failed")
+
+        def ffmpeg(path_arg: Path, _updates: dict) -> bool:
+            calls.append("ffmpeg")
+            return True
+
+        with mock.patch.object(tags, "_write_mutagen", side_effect=mutagen), \
+                mock.patch.object(tags, "_write_ffmpeg", side_effect=ffmpeg), \
+                mock.patch.object(tags, "_verify_written") as verify:
+            check("the fallback reports success", tags.write_tags(path, {"artist": "X"}))
+        check("both backends were tried", calls == ["mutagen", "ffmpeg"], str(calls))
+        check("the published file is verified once", verify.call_count == 1,
+              str(verify.call_count))
+
+
+def test_ffmpeg_fallback_writes_stream_metadata_for_ogg() -> None:
+    """Ogg/Opus keep Vorbis comments in the stream; the container form is ignored.
+
+    The regression: the fallback wrote only ``-metadata``, so an Ogg file was
+    reported as written while its tags stayed unchanged.
+    """
+    import subprocess
+
+    from sortiton import tags
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "tone.ogg"
+        try:
+            built = subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                 "sine=frequency=440:duration=0.2", "-ar", "8000", "-ac", "1",
+                 str(path)],
+                capture_output=True, check=False)
+        except OSError:
+            pytest.skip("ffmpeg is missing")
+        if built.returncode != 0 or not path.is_file():
+            pytest.skip("ffmpeg could not build an Ogg file")
+
+        # Existing tags are the interesting case: ffmpeg keeps the old
+        # Vorbis comments when it only writes container metadata.
+        check("the Ogg file starts with tags",
+              tags.write_tags(path, {"artist": "Alt", "title": "Alt T"}))
+        check("the Ogg file accepts new tags through ffmpeg",
+              tags._write_ffmpeg(path, {"artist": "Fallback", "title": "Titel"}))
+        info = tags.read_info(path)
+        check("the artist is replaced", info.artist == ["Fallback"], str(info.artist))
+        check("the title is replaced", info.title == ["Titel"], str(info.title))

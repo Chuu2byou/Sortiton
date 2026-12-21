@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import threading
+from concurrent.futures import FIRST_COMPLETED, wait
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
@@ -129,6 +130,59 @@ def submit_with_context(pool, function, *args):
     """Copy the execution context into each pool task."""
     context = copy_context()
     return pool.submit(context.run, function, *args)
+
+
+#: Jobs that may wait in a pool at the same time.
+MAX_PENDING_JOBS = 256
+
+
+class BoundedFutures:
+    """Futures of one pool run, submitted in bounded batches.
+
+    Iterating yields ``(item, future)`` as the futures finish.  At most
+    ``limit`` jobs are submitted at any time, so a library with 20 000 files
+    does not queue 20 000 tasks that a cancellation would have to drain first.
+    """
+
+    def __init__(self, pool, function, items, limit: int = MAX_PENDING_JOBS) -> None:
+        self._pool = pool
+        self._function = function
+        self._items = iter(items)
+        self._limit = max(1, int(limit))
+        self._pending: dict = {}
+        self._exhausted = False
+        self._fill()
+
+    def _fill(self) -> None:
+        """Submit further jobs while the queue is below the limit."""
+        while not self._exhausted and len(self._pending) < self._limit:
+            try:
+                item = next(self._items)
+            except StopIteration:
+                self._exhausted = True
+                return
+            future = submit_with_context(self._pool, self._function, item)
+            self._pending[future] = item
+
+    def __iter__(self):
+        while self._pending:
+            done, _pending = wait(set(self._pending), return_when=FIRST_COMPLETED)
+            for future in done:
+                item = self._pending.pop(future)
+                yield item, future
+                self._fill()
+
+    def cancel(self) -> None:
+        """Drop every job that has not started yet."""
+        for future in self._pending:
+            future.cancel()
+        self._pending.clear()
+        self._exhausted = True
+
+
+def bounded_submit(pool, function, items, limit: int = MAX_PENDING_JOBS) -> BoundedFutures:
+    """Submit ``items`` to ``pool`` with at most ``limit`` jobs in flight."""
+    return BoundedFutures(pool, function, items, limit)
 
 
 def _emit(sink, *args) -> None:

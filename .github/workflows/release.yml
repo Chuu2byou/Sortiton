@@ -81,11 +81,28 @@ jobs:
         python -m venv /tmp/wheel-test
         /tmp/wheel-test/bin/pip install dist/*.whl
         /tmp/wheel-test/bin/sortiton scan "$(mktemp -d)"
+    # The wheel must work without the GUI extra: that is the whole point of
+    # making PySide6 optional. A second venv proves the CLI alone is enough.
+    - name: Install the wheel without the GUI extra
+      run: |
+        python -m venv /tmp/cli-test
+        /tmp/cli-test/bin/pip install dist/*.whl
+        /tmp/cli-test/bin/python -c "import PySide6" 2>/dev/null && {
+          echo "PySide6 was installed without the gui extra" >&2
+          exit 1
+        }
+        /tmp/cli-test/bin/sortiton scan "$(mktemp -d)"
     - name: Run the frozen CLI
       run: |
         work="$(mktemp -d)"
         ./dist/sortiton --help > /dev/null
         ./dist/sortiton scan "$work"
+    # Reading a folder proves nothing about the bundled tag writer. The
+    # roundtrip writes real tags, checks them with ffprobe and undoes the run.
+    - name: Write and undo real tags with the frozen CLI
+      run: tools/roundtrip.sh ./dist/sortiton
+    - name: Write and undo real tags with the wheel
+      run: tools/roundtrip.sh /tmp/wheel-test/bin/sortiton
     # A GUI program has no "did it exit cleanly" - it runs until the window is
     # closed, so staying alive for eight seconds means the window is up.
     - name: Start the frozen GUI
@@ -116,6 +133,13 @@ jobs:
           wait "$pid" || true
           echo "AppImage exited before the 8 second smoke test" >&2
           exit 1'
+    # The tarball ships its own Python and its own mutagen: the tag writer
+    # inside it is a different build than the one in dist/sortiton.
+    - name: Write and undo real tags with the packed CLI
+      run: |
+        mkdir -p /tmp/tarball-test
+        tar -xzf dist/sortiton-*-linux-*.tar.gz -C /tmp/tarball-test
+        tools/roundtrip.sh /tmp/tarball-test/sortiton-*/sortiton
     - name: Write the checksum file
       run: |
         cd dist

@@ -9,6 +9,7 @@ Qt delivers the signals to the GUI thread automatically (queued connection).
 from __future__ import annotations
 
 import threading
+import time
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
@@ -164,4 +165,95 @@ class ScanRunner(QObject):
         return not self.running
 
 
-__all__ = ["ScanRunner", "TaskRunner"]
+#: Most fingerprint requests kept while one is running; older ones are dropped.
+MAX_PENDING_FINGERPRINTS = 16
+
+
+class FingerprintRunner(QObject):
+    """Compute folder and file fingerprints off the GUI thread.
+
+    The window asks for a fingerprint on every keystroke in a path field.
+    Walking a library with tens of thousands of files there made typing lag by
+    hundreds of milliseconds, so the walk runs in one background thread and
+    reports back through a signal.  Requests are coalesced per key: a burst of
+    keystrokes costs one walk per distinct path, not one per character.
+    """
+
+    done = Signal(str, str, str)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._lock = threading.Lock()
+        self._pending: dict[tuple[str, str], object] = {}
+        #: Newest result per key, readable without waiting for the signal.
+        self._results: dict[tuple[str, str], str] = {}
+        self._thread: threading.Thread | None = None
+        self._stopped = False
+
+    def request(self, kind: str, path: str, compute) -> bool:
+        """Queue one computation; False when that key is already queued."""
+        key = (kind, path)
+        with self._lock:
+            if self._stopped or key in self._pending:
+                return False
+            while len(self._pending) >= MAX_PENDING_FINGERPRINTS:
+                self._pending.pop(next(iter(self._pending)))
+            self._pending[key] = compute
+            if self._thread is not None and self._thread.is_alive():
+                return True
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+            return True
+
+    def _run(self) -> None:
+        while True:
+            with self._lock:
+                if self._stopped or not self._pending:
+                    self._thread = None
+                    return
+                # Newest first: the path the user is typing now matters most.
+                (kind, path), compute = self._pending.popitem()
+            try:
+                value = compute(path)
+            except Exception:  # noqa: BLE001 - a fingerprint must never crash the window
+                value = "-"
+            with self._lock:
+                self._results[(kind, path)] = value
+            self.done.emit(kind, path, value)
+
+    def result(self, kind: str, path: str) -> str | None:
+        """The last computed value for one key, or ``None`` before the first."""
+        with self._lock:
+            return self._results.get((kind, path))
+
+    def stop(self) -> None:
+        """Drop queued work; the running walk finishes and is then ignored."""
+        with self._lock:
+            self._stopped = True
+            self._pending.clear()
+            self._results.clear()
+
+    def wait(self, timeout: float) -> bool:
+        """Wait for the background walk to finish; True once it has stopped."""
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+            return not thread.is_alive()
+        return True
+
+    def wait_idle(self, timeout: float) -> bool:
+        """Wait until no request is queued or running; True when it is idle."""
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._lock:
+                thread = self._thread
+                busy = bool(self._pending) or (thread is not None and thread.is_alive())
+            if not busy:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            if thread is not None:
+                thread.join(min(0.05, max(0.0, deadline - time.monotonic())))
+
+
+__all__ = ["FingerprintRunner", "ScanRunner", "TaskRunner"]

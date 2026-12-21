@@ -174,6 +174,18 @@ def _open_journal(work: Path, day: int):
     log.write_text("", encoding="utf-8")
     return journal.open_for(log)
 
+def _write_wav(path: Path) -> None:
+    """Write a short silent WAV with the standard library (no ffmpeg needed)."""
+    import wave
+
+    # pylint: disable=no-member  # wave.open() is typed as the reader
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(8000)
+        handle.writeframes(b"\x00\x00" * 800)
+
+
 def _make_flac(path: Path) -> bool:
     """Build a short, silent FLAC with ffmpeg (False when ffmpeg is missing)."""
     try:

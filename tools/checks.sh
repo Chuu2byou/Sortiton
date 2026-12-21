@@ -105,6 +105,13 @@ run "cli: rules" python3 sortiton.py rules
 run "cli: export --help" python3 sortiton.py export --help
 run "cli: fixes --help" python3 sortiton.py fixes --help
 run "cli: dedupe --help" python3 sortiton.py dedupe --help
+# Writes and undoes real tags with the checkout - the only check that proves
+# the tag writer and the journal work together.
+if have ffmpeg && have ffprobe; then
+    run "roundtrip (write + undo)" tools/roundtrip.sh "$ROOT/sortiton.py"
+else
+    skip "roundtrip" "ffmpeg/ffprobe not installed"
+fi
 
 if have_module pylint; then
     # Two runs: astroid mixes sortiton.py and sortiton/ up when both are in one

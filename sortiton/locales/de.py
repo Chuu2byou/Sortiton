@@ -33,6 +33,18 @@ DE: dict[str, str] = {
     "journal.error.write": ("  WARNUNG: Das Journal konnte nicht geschrieben werden "
                             "({error}) - dieser Lauf ist möglicherweise nicht vollständig "
                             "rückgängig zu machen."),
+    "journal.error.intent": ("  FEHLER: Die Absicht für '{op}' konnte nicht gespeichert "
+                             "werden - die Datei bleibt unverändert."),
+    "journal.error.complete": ("  FEHLER: Der Abschluss für '{op}' konnte nicht gespeichert "
+                               "werden - der Lauf wird gestoppt."),
+    "journal.error.stopped": ("  Lauf gestoppt: Der Abschluss der letzten Änderung ist nicht "
+                              "im Journal gespeichert. Die Absicht bleibt sichtbar."),
+    "journal.unresolved": ("  HINWEIS: {count} offene Absicht(en) ohne Abschluss - "
+                           "nicht automatisch rückgängig gemacht."),
+    "journal.damaged": ("  WARNUNG: Das Journal enthält {count} unlesbare Zeile(n); "
+                        "der Plan ist möglicherweise unvollständig."),
+    "journal.legacy": ("  HINWEIS: {count} Eintrag/Einträge ohne belegte Dateiidentität "
+                       "(älteres Journal) - der Inhalt am Pfad wird nicht geprüft."),
     "cli.log_file": "  Protokoll: {path}",
     "cli.scan.help": "Dateien, Alben und Künstler zählen (ändert nichts)",
     "cli.scan.folder": "Musikordner (rekursiv)",
@@ -91,6 +103,9 @@ DE: dict[str, str] = {
     "export.error.outdir": "  FEHLER: Ausgabeordner {path} lässt sich nicht anlegen: {error}",
     "export.error.no_files": "  FEHLER: Keine Audiodateien gefunden.",
     "export.error.write": "  FEHLER: Schreiben in {path} nicht möglich: {error}",
+    "export.error.rollback": ("  FEHLER: Die Veröffentlichung ist fehlgeschlagen ({error}) und "
+                              "die Rücknahme ebenfalls. Die Sicherung des vorherigen Berichts "
+                              "bleibt erhalten: {path}"),
     "export.error.manifest_conflict": ("  FEHLER: {path} gehört nicht zu Sortiton "
                                        "und bleibt unverändert."),
     "cli.export.report_lang": "Sprache der Berichte (Standard: wie die Oberfläche)",
@@ -106,6 +121,8 @@ DE: dict[str, str] = {
     "fixes.warn.empty": "    Hinweis: ein leerer Wert löscht das Feld '{field}'",
     "fixes.skip.changed": ("  Zeile {line}: {path} [{field}] - Wert hat sich geändert "
                            "(erwartet '{expected}', gefunden '{current}'), übersprungen"),
+    "fixes.skip.late": ("  Zeile {line}: {path} [{field}] - Wert hat sich seit der Vorschau "
+                        "geändert (erwartet '{expected}'), nicht geschrieben"),
     "fixes.row_error": "  Zeile {line}: abgelehnt - {reason}",
     "fixes.error.csv": "  FEHLER: CSV-Datei nicht gefunden: {path}",
     "fixes.error.read": "  FEHLER: {path} kann nicht gelesen werden: {error}",
@@ -133,6 +150,9 @@ DE: dict[str, str] = {
     "dedupe.label.target": "  Ziel     : {value}",
     "dedupe.mode.content": "identischer Dateiinhalt",
     "dedupe.mode.tags": "gleicher Künstler + Titel + Album + Länge",
+    "dedupe.mode.tags.hint": ("  Hinweis: Tag-Modus ist eine Heuristik - verschiedene "
+                              "Kodierungen derselben Aufnahme können zusammenfallen, "
+                              "gleich klingende Dateien mit abweichenden Tags nicht."),
     "dedupe.found": ("  {groups} Duplikat-Gruppe(n) gefunden - {files} Datei(en) "
                      "können verschoben werden."),
     "dedupe.group": "  Gruppe {index}: `{keeper}` bleibt, {count} Datei(en) wandern",
@@ -285,13 +305,17 @@ DE: dict[str, str] = {
                                "Basisschwelle {threshold:.0%})"),
     "export.report.fp.note": ("_Die Einstufung kombiniert Audio-Ähnlichkeit, "
                               "Künstler+Titel, Album, Dauer und Duplikat-Marker im "
-                              "Dateinamen. Ein hoher Fingerprint-Wert allein beweist keine "
-                              "identische Aufnahme. Versionen, Cover, Instrumentals, Edits "
-                              "und verschiedene Sprachfassungen können ebenfalls hohe "
-                              "Ähnlichkeit erreichen. Ein technischer Qualitätshinweis "
-                              "nennt bei wahrscheinlichen Dubletten eine Variante mit "
-                              "höherer Bitrate, löscht oder bevorzugt aber nichts "
-                              "automatisch._"),
+                              "Dateinamen. Der Prozentwert einer Gruppe ist die "
+                              "*schwächste bestätigte Verbindung* innerhalb der Gruppe, "
+                              "nicht die Ähnlichkeit jedes einzelnen Paars: weitere "
+                              "Dateien können über eine Kette ähnlicher Aufnahmen "
+                              "angehängt sein. Ein hoher Fingerprint-Wert allein beweist "
+                              "keine identische Aufnahme. Versionen, Cover, Instrumentals, "
+                              "Edits und verschiedene Sprachfassungen können ebenfalls "
+                              "hohe Ähnlichkeit erreichen. Ein technischer "
+                              "Qualitätshinweis nennt bei wahrscheinlichen Dubletten eine "
+                              "Variante mit höherer Bitrate, löscht oder bevorzugt aber "
+                              "nichts automatisch._"),
     "export.report.fp.bucket.title": "### {title} ({count} Gruppen)",
     "export.report.fp.bucket.sehr_wahrscheinlich": "Sehr wahrscheinlich echte Dublette",
     "export.report.fp.bucket.wahrscheinlich": "Wahrscheinliche Dublette",
@@ -436,6 +460,11 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
     "task.ok": "  OK: {name}",
     "task.error.file": "  FEHLER '{name}': {error}",
     "task.error.unreadable": "  ÜBERSPRUNGEN (kein Leseprogramm konnte sie lesen): {name}",
+    "task.unreadable.count": ("  Nicht lesbar: {count} von {total} Datei(en) - "
+                              "sie wurden nicht geprüft und nicht geändert."),
+    "task.tags.nothing": "  Keine Änderungen nötig - alle lesbaren Dateien sind bereits sauber.",
+    "task.tags.none_readable": ("  FEHLER: Keine der {total} Datei(en) konnte gelesen werden. "
+                                "Das ist kein sauberer Bestand, sondern ein Leseproblem."),
     "task.skip.symlink": "  ÜBERSPRUNGEN (symbolischer Link, bleibt unverändert): {name}",
     "task.progress.backup": "sichere …",
     "task.backup.done": "  Backup von {count} Datei(en): {path}",
@@ -445,10 +474,19 @@ Es gibt {n} Datei(en) in {parts} Teil(en). Fang mit der Zusammenfassung an.
                                "Teil-Backup: {path}"),
     "task.backup.aborted": "  Lauf gestoppt: Das gewünschte Backup ist nicht vollständig.",
     "task.copy.aborted": "  Lauf gestoppt: Die Kopie ist nicht vollständig.",
+    "task.copy.partial": ("  ACHTUNG: {count} Kopie(en) liegen bereits in {path}. "
+                          "Der Lauf wurde gestoppt, aber der Zielordner ist nicht mehr "
+                          "unverändert - diese Dateien bleiben dort liegen."),
     "task.backup.file_error": "  BACKUP FEHLGESCHLAGEN '{name}': {error}",
     "task.scan.done": "  {files} Dateien · {albums} Alben · {artists} Künstler",
     "task.tags.done": "  Fertig. Dateien mit Änderungen: {changed} / {total}",
     "task.rename.done": "  Umbenannt: {renamed}   Bereits korrekt/übersprungen: {skipped}",
+    "task.rename.stale": ("  Lauf gestoppt: Der Plan ist veraltet - '{name}' wurde "
+                          "seit der Vorschau geändert oder entfernt."),
+    "task.rename.changed": "die Datei wurde seit der Vorschau geändert: {name}",
+    "task.rename.conflict": "das Ziel ist inzwischen belegt: {name}",
+    "task.rename.partial": ("  Teilweise ausgeführt: {done} von {total} Schritten; "
+                            "die übrigen Dateien blieben unverändert."),
     "task.sort.done": "  Verarbeitet: {done} / {total}   Übersprungen: {skipped}",
     "task.placed": "  Einsortiert: {count}",
     "task.copied": "  Kopiert: {count}",
@@ -827,6 +865,8 @@ vocaloid = Vocaloid
     "gui.result.planned": "Änderungen geplant",
     "gui.result.analysed": "Dateien analysiert",
     "gui.result.skipped": "übersprungen",
+    "gui.result.unreadable": "nicht lesbar (nicht geprüft)",
+    "gui.result.kept": "behalten (ausdrücklich gewählt)",
     "gui.result.errors": "Fehler",
     "gui.result.tags_changed": "Tags bereinigt",
     "gui.result.copied": "Dateien kopiert",
@@ -876,6 +916,8 @@ vocaloid = Vocaloid
     "restore.error.no_journal": "  FEHLER: kein Journal gefunden (nichts rückgängig zu machen).",
     "restore.error.schema": ("  FEHLER: Dieses Journal stammt von einem neueren Sortiton "
                              "({version}; diese Version kennt {known})."),
+    "restore.error.tag_writer": ("  FEHLER: Für Tag-Schritte wird mutagen oder ffmpeg "
+                                 "benötigt; reine Umbenennungen brauchen keins."),
     "restore.nothing": "  Das Journal enthält keine Änderungen.",
     "restore.undoing": "  {count} Änderungen werden zurückgenommen …",
     "restore.remove_copy": "  Kopie entfernen: {name}",

@@ -429,11 +429,20 @@ def test_fixes_normalises_exported_multivalues_but_preserves_literal_titles() ->
             check("the exported old value matches", len(actions) == 1 and not skipped)
             action = actions[0]
             check("the planned new value is normalised", action.new == expected, action.new)
-            with mock.patch.object(fixes, "write_tags", return_value=True) as write, \
-                    mock.patch.object(fixes.journal, "record_tags") as record:
-                fixes._write(action)
+            with mock.patch.object(fixes, "read_info", return_value=info), \
+                    mock.patch.object(fixes, "write_tags", return_value=True) as write, \
+                    mock.patch.object(fixes.journal, "begin",
+                                      return_value="op-1") as begin, \
+                    mock.patch.object(fixes.journal, "complete") as complete:
+                fixes._write_group(song, [action])
             write.assert_called_once_with(song, {field: expected})
-            record.assert_called_once_with(song, {field: "; ".join(current)}, {field: expected})
+            begin.assert_called_once_with(
+                "tags", path=str(song),
+                before={field: "; ".join(current)}, after={field: expected})
+            complete.assert_called_once()
+            check("the completion names the operation",
+                  complete.call_args.args[:2] == ("tags", "op-1"),
+                  str(complete.call_args))
 
 
 def test_fixes_counts_only_successful_writes() -> None:
@@ -454,15 +463,16 @@ def test_fixes_counts_only_successful_writes() -> None:
         actions = [fixes._Action(2, first, "artist", "A", "B"),
                    fixes._Action(3, second, "title", "C", "D")]
 
-        def write(action):
-            if action.path == second:
+        def write(path, group):
+            if path == second:
                 raise OSError("write failed")
+            return len(group), []
 
         args = SimpleNamespace(file=str(csv_file), root=tmp, apply=True,
                                backup=False)
         with mock.patch.object(fixes.external, "missing", return_value=[]), \
                 mock.patch.object(fixes, "_prepare", return_value=(actions, [], [])), \
-                mock.patch.object(fixes, "_write", side_effect=write):
+                mock.patch.object(fixes, "_write_group", side_effect=write):
             rc = fixes.cmd_fixes(args)
 
     stats = current_stats("fixes")
@@ -506,7 +516,7 @@ def test_fixes_backup_failure_aborts_before_writing() -> None:
                                   return_value=([action], [], [])), \
                 mock.patch.object(fixes, "backup_files", return_value=None), \
                 mock.patch.object(fixes, "_report"), \
-                mock.patch.object(fixes, "_write") as writer:
+                mock.patch.object(fixes, "_write_group") as writer:
             rc = fixes.cmd_fixes(args)
 
     check("the run reports an input error", rc == 2, str(rc))
@@ -588,12 +598,18 @@ def test_dedupe_tags_mode_keeps_the_best_copy() -> None:
                              duration=180.0,
                              bitrate_kbps=320 if path.name == "best.mp3" else 128)
 
+        messages: list[str] = []
         with mock.patch.object(external, "available", return_value=True), \
-                mock.patch.object(dedupe, "read_info", side_effect=info_for):
+                mock.patch.object(dedupe, "read_info", side_effect=info_for), \
+                mock.patch.object(dedupe.output, "message",
+                                  side_effect=lambda text="": messages.append(text)):
             rc = dedupe.cmd_dedupe(SimpleNamespace(folder=str(root), by="tags",
                                                    apply=True))
 
+        text = "\n".join(messages)
         check("tag-mode dedupe succeeds", rc == 0, str(rc))
+        check("the run calls tag mode a heuristic",
+              "Heuristik" in text or "heuristic" in text, text)
         check("the best copy stays", best.is_file())
         check("the worse copy is moved",
               (root / ".duplicates" / "worse.mp3").is_file())
@@ -670,7 +686,7 @@ def test_fixes_backup_cancellation_returns_130() -> None:
                 mock.patch.object(fixes, "backup_files",
                                   side_effect=Cancelled), \
                 mock.patch.object(fixes, "_report"), \
-                mock.patch.object(fixes, "_write") as writer:
+                mock.patch.object(fixes, "_write_group") as writer:
             rc = fixes.cmd_fixes(args)
     check("cancelled backup returns 130", rc == 130, str(rc))
     check("no tag was written", not writer.called, str(writer.call_args_list))
@@ -722,3 +738,80 @@ def test_fixes_reports_non_utf8_csv_without_changes() -> None:
         check("the message mentions UTF-8", "UTF-8" in text, text)
         check("the file is unchanged", song.read_bytes() == before)
         check("the tags are unchanged", read_info(song).artist == ["Demo"])
+
+
+def test_fixes_writes_all_rows_of_one_file_in_a_single_step() -> None:
+    """Two rows for the same file produce one write and one journal pair."""
+    import unittest.mock as mock
+
+    from sortiton.features import fixes
+    from sortiton.tags import TrackInfo
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        song = root / "song.mp3"
+        song.write_bytes(b"audio")
+        csv_file = root / "fixes.csv"
+        csv_file.write_text("path;field;old;new\n"
+                            "song.mp3;artist;A;B\n"
+                            "song.mp3;title;C;D\n", encoding="utf-8")
+        info = TrackInfo()
+        info.artist = ["A"]
+        info.title = ["C"]
+        args = SimpleNamespace(file=str(csv_file), root=tmp, apply=True,
+                               backup=False)
+        with mock.patch.object(fixes.external, "missing", return_value=[]), \
+                mock.patch.object(fixes, "read_info", return_value=info), \
+                mock.patch.object(fixes, "write_tags", return_value=True) as write, \
+                mock.patch.object(fixes.journal, "begin", return_value="op-1") as begin, \
+                mock.patch.object(fixes.journal, "complete") as complete:
+            rc = fixes.cmd_fixes(args)
+
+    stats = current_stats("fixes")
+    check("the run succeeds", rc == 0, str(rc))
+    check("the file is written once", write.call_count == 1, str(write.call_args_list))
+    check("both fields go into that write",
+          write.call_args.args[1] == {"artist": "B", "title": "D"},
+          str(write.call_args))
+    check("one journal pair covers the file", begin.call_count == 1
+          and complete.call_count == 1, str(begin.call_args_list))
+    check("both corrections are counted", stats.get("changed") == 2, str(stats))
+
+
+def test_fixes_rechecks_the_expected_value_right_before_writing() -> None:
+    """A file changed after the preview is not overwritten blindly."""
+    import unittest.mock as mock
+
+    from sortiton.features import fixes
+    from sortiton.tags import TrackInfo
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        song = root / "song.mp3"
+        song.write_bytes(b"audio")
+        csv_file = root / "fixes.csv"
+        csv_file.write_text("path;field;old;new\nsong.mp3;artist;A;B\n",
+                            encoding="utf-8")
+        preview = TrackInfo()
+        preview.artist = ["A"]
+        changed = TrackInfo()
+        changed.artist = ["Z"]
+        args = SimpleNamespace(file=str(csv_file), root=tmp, apply=True,
+                               backup=False)
+        messages: list[str] = []
+        with mock.patch.object(fixes.external, "missing", return_value=[]), \
+                mock.patch.object(fixes, "read_info",
+                                  side_effect=[preview, changed]), \
+                mock.patch.object(fixes, "write_tags", return_value=True) as write, \
+                mock.patch.object(fixes.journal, "begin") as begin, \
+                mock.patch.object(fixes.output, "message",
+                                  side_effect=lambda text="": messages.append(text)):
+            rc = fixes.cmd_fixes(args)
+
+    stats = current_stats("fixes")
+    text = "\n".join(messages)
+    check("the run reports the skipped row", rc == 1, str(rc))
+    check("nothing is written", not write.called, str(write.call_args_list))
+    check("no journal entry is opened", not begin.called, str(begin.call_args_list))
+    check("the message names the row", "song.mp3" in text and "artist" in text, text)
+    check("the correction is not counted", stats.get("changed") == 0, str(stats))

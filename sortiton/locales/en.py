@@ -31,6 +31,18 @@ EN: dict[str, str] = {
                            "was changed, because the run could not be undone."),
     "journal.error.write": ("  WARNING: the journal could not be written ({error}) - "
                             "this run may not be fully undoable."),
+    "journal.error.intent": ("  ERROR: the intent for '{op}' could not be stored - "
+                             "the file is left unchanged."),
+    "journal.error.complete": ("  ERROR: the completion for '{op}' could not be stored - "
+                               "the run is stopped."),
+    "journal.error.stopped": ("  Run stopped: the completion of the last change is not "
+                              "stored in the journal. The intent stays visible."),
+    "journal.unresolved": ("  NOTE: {count} open intent(s) without a completion - "
+                           "not undone automatically."),
+    "journal.damaged": ("  WARNING: the journal contains {count} unreadable line(s); "
+                        "the plan may be incomplete."),
+    "journal.legacy": ("  NOTE: {count} entry/entries without a proven file identity "
+                       "(older journal) - the content at the path is not checked."),
     "cli.log_file": "  Log file: {path}",
     "cli.scan.help": "count files, albums and artists (nothing is changed)",
     "cli.scan.folder": "music folder (recursive)",
@@ -89,6 +101,8 @@ EN: dict[str, str] = {
     "export.error.outdir": "  ERROR: cannot create the output folder {path}: {error}",
     "export.error.no_files": "  ERROR: no audio files found.",
     "export.error.write": "  ERROR: cannot write into {path}: {error}",
+    "export.error.rollback": ("  ERROR: publication failed ({error}) and the rollback failed "
+                              "as well. The backup of the previous report is kept: {path}"),
     "export.error.manifest_conflict": ("  ERROR: {path} does not belong to Sortiton "
                                        "and is left unchanged."),
     "cli.export.report_lang": "report language (default: the interface language)",
@@ -103,6 +117,8 @@ EN: dict[str, str] = {
     "fixes.warn.empty": "    note: an empty value deletes the '{field}' field",
     "fixes.skip.changed": ("  line {line}: {path} [{field}] - value changed "
                            "(expected '{expected}', found '{current}'), skipped"),
+    "fixes.skip.late": ("  line {line}: {path} [{field}] - value changed since the preview "
+                        "(expected '{expected}'), not written"),
     "fixes.row_error": "  line {line}: rejected - {reason}",
     "fixes.error.csv": "  ERROR: CSV file not found: {path}",
     "fixes.error.read": "  ERROR: cannot read {path}: {error}",
@@ -130,6 +146,9 @@ EN: dict[str, str] = {
     "dedupe.label.target": "  Move to  : {value}",
     "dedupe.mode.content": "identical file content",
     "dedupe.mode.tags": "same artist + title + album + duration",
+    "dedupe.mode.tags.hint": ("  note: tag mode is a heuristic - different encodings of "
+                              "the same recording may be grouped, files that sound alike "
+                              "but carry different tags are not."),
     "dedupe.found": "  Found {groups} duplicate group(s) - {files} file(s) can move.",
     "dedupe.group": "  Group {index}: keeping `{keeper}`, moving {count} file(s)",
     "dedupe.move": "    `{source}`  ->  `{target}`",
@@ -272,13 +291,16 @@ EN: dict[str, str] = {
                                "{n_fp}/{n_total} files had a fingerprint; base threshold "
                                "{threshold:.0%})"),
     "export.report.fp.note": ("_The rating combines audio similarity, artist+title, album, "
-                              "duration and a duplicate marker in the file name. A high "
-                              "fingerprint value alone does not prove an identical "
-                              "recording. Versions, covers, instrumentals, edits and "
-                              "different language versions can reach high similarity too. "
-                              "A technical quality hint names a variant with a higher "
-                              "bitrate for likely duplicates but never deletes or prefers "
-                              "anything automatically._"),
+                              "duration and a duplicate marker in the file name. The "
+                              "percentage of a group is the *weakest confirmed link* "
+                              "inside it, not the similarity of every single pair: "
+                              "further files can be attached through a chain of similar "
+                              "recordings. A high fingerprint value alone does not prove "
+                              "an identical recording. Versions, covers, instrumentals, "
+                              "edits and different language versions can reach high "
+                              "similarity too. A technical quality hint names a variant "
+                              "with a higher bitrate for likely duplicates but never "
+                              "deletes or prefers anything automatically._"),
     "export.report.fp.bucket.title": "### {title} ({count} groups)",
     "export.report.fp.bucket.sehr_wahrscheinlich": "Very likely a real duplicate",
     "export.report.fp.bucket.wahrscheinlich": "Likely duplicate",
@@ -423,6 +445,11 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "task.ok": "  OK: {name}",
     "task.error.file": "  ERROR '{name}': {error}",
     "task.error.unreadable": "  SKIPPED (no reader could read it): {name}",
+    "task.unreadable.count": ("  Unreadable: {count} of {total} file(s) - they were "
+                              "neither checked nor changed."),
+    "task.tags.nothing": "  Nothing to change - every readable file is already clean.",
+    "task.tags.none_readable": ("  ERROR: none of the {total} file(s) could be read. "
+                                "That is a reading problem, not a clean library."),
     "task.skip.symlink": "  SKIPPED (symbolic link, left unchanged): {name}",
     "task.progress.backup": "backing up …",
     "task.backup.done": "  Backup of {count} file(s): {path}",
@@ -432,10 +459,19 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
                                "Partial backup: {path}"),
     "task.backup.aborted": "  Run stopped: the requested backup is not complete.",
     "task.copy.aborted": "  Run stopped: the copy is not complete.",
+    "task.copy.partial": ("  WARNING: {count} copy/copies already exist in {path}. "
+                          "The run stopped, but the target folder is no longer "
+                          "untouched - those files stay there."),
     "task.backup.file_error": "  BACKUP FAILED '{name}': {error}",
     "task.scan.done": "  {files} files · {albums} albums · {artists} artists",
     "task.tags.done": "  Done. Files changed: {changed} / {total}",
     "task.rename.done": "  Renamed: {renamed}   Already correct/skipped: {skipped}",
+    "task.rename.stale": ("  Run stopped: the plan is stale - '{name}' was changed "
+                          "or removed since the preview."),
+    "task.rename.changed": "the file changed since the preview: {name}",
+    "task.rename.conflict": "the target is occupied now: {name}",
+    "task.rename.partial": ("  Partly executed: {done} of {total} steps; the "
+                            "remaining files were left unchanged."),
     "task.sort.done": "  Processed: {done} / {total}   Skipped: {skipped}",
     "task.placed": "  Placed: {count}",
     "task.copied": "  Copied: {count}",
@@ -810,6 +846,8 @@ vocaloid = Vocaloid
     "gui.result.planned": "changes planned",
     "gui.result.analysed": "files analysed",
     "gui.result.skipped": "skipped",
+    "gui.result.unreadable": "unreadable (not checked)",
+    "gui.result.kept": "kept (explicitly chosen)",
     "gui.result.errors": "errors",
     "gui.result.tags_changed": "tags cleaned",
     "gui.result.copied": "files copied",
@@ -858,6 +896,8 @@ vocaloid = Vocaloid
     "restore.error.no_journal": "  ERROR: no journal found (nothing to undo).",
     "restore.error.schema": ("  ERROR: this journal comes from a newer Sortiton "
                              "({version}; this build knows {known})."),
+    "restore.error.tag_writer": ("  ERROR: tag steps need mutagen or ffmpeg; "
+                                 "pure renames need neither."),
     "restore.nothing": "  The journal contains no changes.",
     "restore.undoing": "  Undoing {count} changes …",
     "restore.remove_copy": "  remove copy: {name}",

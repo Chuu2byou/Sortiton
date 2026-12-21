@@ -449,11 +449,12 @@ def test_export_cli() -> None:
 
 
 def test_export_cache_migration() -> None:
-    """Migrate the old fingerprint cache once.
+    """Migrate the old fingerprint cache file, but never trust its entries.
 
     The legacy cache lives in ``$XDG_CACHE_HOME/musik_export``, the new one in
-    ``SORTITON_CACHE_DIR/fingerprints``. With the old file copied over, a run
-    has to serve every file from the cache and call ``fpcalc`` for none of them.
+    ``SORTITON_CACHE_DIR/fingerprints``. The file is copied over, yet its
+    entries carry a second-based timestamp and no version key: they are
+    recomputed instead of being served as if they were current.
     """
     import hashlib
     import json
@@ -502,11 +503,15 @@ def test_export_cache_migration() -> None:
         check("migration copies the legacy cache into the new place",
               migrated.is_file(), str(migrated))
         check("the legacy cache is kept (copy, not move)", legacy.is_file())
-        check("a migrated cache has nothing to compute (todo == 0)",
-              calls == [], str(calls))
-        check("every file is served from the cache", len(fps) == len(recs), str(fps))
-        check("the cached fingerprints are used",
-              all(fps.get(i) == [1, 2, 3] for i in range(len(recs))), str(fps))
+        check("legacy entries are not trusted", sorted(calls) == sorted(
+            str(root / name) for name in ("a.flac", "b.flac")), str(calls))
+        check("every file gets a fresh fingerprint", len(fps) == len(recs), str(fps))
+        check("the recomputed fingerprints are used",
+              all(fps.get(i) == [9, 9, 9] for i in range(len(recs))), str(fps))
+        rewritten = json.loads(migrated.read_text(encoding="utf-8"))
+        check("the migrated file is rewritten in the current format",
+              all(entry["k"].startswith("v") for entry in rewritten.values()),
+              str(rewritten))
 
 
 def test_cancel() -> None:
@@ -837,9 +842,9 @@ def test_fingerprint_cache_rejects_invalid_entries() -> None:
         stat = (root / "c.flac").stat()
         cache_file.write_text(json.dumps({
             "a.flac": ["kein", "dict"],
-            "b.flac": {"meta": [64, 0], "k": "len3", "fp": "kein liste"},
-            "c.flac": {"meta": [stat.st_size, int(stat.st_mtime)],
-                       "k": "len3", "fp": [7, 7, 7]},
+            "b.flac": {"meta": [64, 0], "k": "v2-len3", "fp": "kein liste"},
+            "c.flac": {"meta": [stat.st_size, stat.st_mtime_ns],
+                       "k": "v2-len3", "fp": [7, 7, 7]},
         }), encoding="utf-8")
 
         calls: list[str] = []
@@ -868,6 +873,52 @@ def test_fingerprint_cache_rejects_invalid_entries() -> None:
         check("the recomputed entries are stored",
               written["a.flac"]["fp"] == [1, 2, 3]
               and written["b.flac"]["fp"] == [1, 2, 3], str(written))
+
+
+def test_fingerprint_cache_notices_a_rewrite_in_the_same_second() -> None:
+    """A file rewritten within one second must not be served from the cache.
+
+    The regression: the cache compared ``int(st_mtime)``, so a same-size
+    rewrite inside the same second looked unchanged and the old fingerprint
+    was reused for a different recording.
+    """
+    import unittest.mock as mock
+    from dataclasses import replace
+
+    from sortiton import config as cfg
+    from sortiton.features.export import fingerprint
+
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        root = work / "music"
+        root.mkdir()
+        track = root / "a.flac"
+        track.write_bytes(b"\x00" * 64)
+        recs = [{"path": "a.flac"}]
+        calls: list[str] = []
+
+        def fake_fpcalc(path, _secs, _cancel=None):
+            calls.append(Path(path).name)
+            return [len(calls), 2, 3], ""
+
+        paths = replace(cfg.current_paths(), cache_dir=work / "cache")
+        with cfg.use_paths(paths), \
+                mock.patch.object(fingerprint, "run_fpcalc", fake_fpcalc), \
+                mock.patch("sortiton.output.message"), \
+                mock.patch("sortiton.output.progress"):
+            first = fingerprint.compute_fingerprints(recs, root, 3, 1, work)
+            check("the first run computes the fingerprint",
+                  first.get(0) == [1, 2, 3] and calls == ["a.flac"], str(first))
+
+            # Same size, same second, different content: only the nanosecond
+            # part of the timestamp tells the two writes apart.
+            stat = track.stat()
+            track.write_bytes(b"\x01" * 64)
+            os.utime(track, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1000))
+            second = fingerprint.compute_fingerprints(recs, root, 3, 1, work)
+
+        check("the rewrite is noticed", calls == ["a.flac", "a.flac"], str(calls))
+        check("the new fingerprint is used", second.get(0) == [2, 2, 3], str(second))
 
 
 def test_fingerprint_index_drops_common_values() -> None:
@@ -1070,3 +1121,131 @@ def test_export_prompt_names_only_the_generated_tsv_files() -> None:
             check(f"the prompt names {name}", f"`{name}`" in prompt, prompt[:400])
         check("the prompt does not name the foreign file",
               "`tracks_part01.tsv`" not in prompt, prompt[:400])
+
+
+def test_export_manifest_failure_keeps_the_previous_report(tmp_path) -> None:
+    """A manifest that cannot be stored publishes nothing and keeps the old set."""
+    import unittest.mock as mock
+
+    from sortiton.features import export as export_feature
+
+    out = tmp_path / "out"
+    out.mkdir()
+    old_report = out / "01_zusammenfassung.md"
+    old_report.write_text("alt\n", encoding="utf-8")
+    manifest = out / export_feature.MANIFEST_NAME
+    manifest.write_text(json.dumps({"version": 1,
+                                    "files": ["01_zusammenfassung.md"]}),
+                        encoding="utf-8")
+
+    writer = export_feature._Output(out)
+    writer.write("01_zusammenfassung.md", "neu\n")
+    writer.write("tracks_part01.tsv", "neu\n")
+    with mock.patch.object(export_feature, "_write_manifest_strict",
+                           side_effect=OSError("disk full")):
+        with pytest.raises(OSError):
+            writer.commit()
+    writer.discard()
+
+    check("the previous report is restored",
+          old_report.read_text(encoding="utf-8") == "alt\n",
+          old_report.read_text(encoding="utf-8"))
+    check("no new report was published", not (out / "tracks_part01.tsv").exists())
+    check("the old manifest is untouched",
+          json.loads(manifest.read_text(encoding="utf-8"))["files"]
+          == ["01_zusammenfassung.md"],
+          manifest.read_text(encoding="utf-8"))
+    check("no staging folder is left behind",
+          not list(out.glob(".sortiton-stage-*")), str(list(out.iterdir())))
+
+
+def test_export_keeps_a_file_that_appears_during_publication(tmp_path) -> None:
+    """A foreign file created after the name was chosen keeps its bytes."""
+    from sortiton.features import export as export_feature
+
+    out = tmp_path / "out"
+    out.mkdir()
+    writer = export_feature._Output(out)
+    writer.write("01_zusammenfassung.md", "neu\n")
+    foreign = out / "01_zusammenfassung.md"
+    foreign.write_text("fremd\n", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        writer.commit()
+    writer.discard()
+
+    check("the foreign file is unchanged",
+          foreign.read_text(encoding="utf-8") == "fremd\n",
+          foreign.read_text(encoding="utf-8"))
+    check("no manifest was published",
+          not (out / export_feature.MANIFEST_NAME).exists())
+
+
+def test_export_keeps_the_backup_when_the_rollback_fails(tmp_path) -> None:
+    """A failed rollback keeps the backup and reports its path."""
+    import unittest.mock as mock
+
+    from sortiton.features import export as export_feature
+
+    out = tmp_path / "out"
+    out.mkdir()
+    old_report = out / "01_zusammenfassung.md"
+    old_report.write_text("alt\n", encoding="utf-8")
+    (out / export_feature.MANIFEST_NAME).write_text(
+        json.dumps({"version": 1, "files": ["01_zusammenfassung.md"]}),
+        encoding="utf-8")
+
+    writer = export_feature._Output(out)
+    writer.write("01_zusammenfassung.md", "neu\n")
+    real_replace = os.replace
+
+    def failing_replace(source, target):
+        if str(source).endswith(".old/01_zusammenfassung.md"):
+            raise OSError("rollback failed")
+        return real_replace(source, target)
+
+    with mock.patch.object(export_feature, "_write_manifest_strict",
+                           side_effect=OSError("disk full")), \
+            mock.patch.object(export_feature.os, "replace",
+                              side_effect=failing_replace):
+        with pytest.raises(export_feature.ExportRollbackError) as caught:
+            writer.commit()
+    writer.discard()
+
+    backup = caught.value.backup_dir
+    check("the backup folder is reported", backup.is_dir(), str(backup))
+    check("the backup still holds the previous report",
+          (backup / "01_zusammenfassung.md").read_text(encoding="utf-8") == "alt\n",
+          str(sorted(path.name for path in backup.iterdir())))
+    check("the backup is not deleted by the cleanup", backup.is_dir())
+
+
+def test_export_cancel_before_commit_publishes_nothing(tmp_path) -> None:
+    """A cancel in the last analysis phase returns 130 and publishes nothing."""
+    import unittest.mock as mock
+
+    from sortiton.cancel import CancelToken
+    from sortiton.features.export import cmd_export
+
+    if not _reader_available():
+        pytest.skip("no tag reader available")
+    fixture = _library()
+    out = tmp_path / "out"
+    token = CancelToken()
+
+    def cancel_at_the_end(*_args, **_kwargs):
+        token.cancel()
+        return []
+
+    with mock.patch("sortiton.features.export.report.write_chunks",
+                    side_effect=cancel_at_the_end), \
+            mock.patch("sortiton.output.message"):
+        rc = cmd_export(_export_args(fixture, out, chunk_chars=1500, examples=5,
+                                     cancel=token))
+
+    check("the cancel returns 130", rc == 130, str(rc))
+    check("no report was published",
+          not list(out.glob("*.md")) and not list(out.glob("*.tsv")),
+          str(sorted(path.name for path in out.iterdir())))
+    check("no manifest was published",
+          not (out / MANIFEST).exists(), str(sorted(path.name for path in out.iterdir())))

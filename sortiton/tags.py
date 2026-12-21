@@ -7,13 +7,13 @@ import os
 import shutil
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .cancel import NO_CANCEL, Cancelled
 from .config import MUTAGEN_AVAILABLE, READ_WORKERS
-from .output import submit_with_context
+from .output import bounded_submit
 
 TAG_FIELDS = ("artist", "album_artist", "album", "title", "genre",
               "track", "disc", "year")
@@ -338,19 +338,19 @@ def probe_many(files: list[Path], report=None, cancel=None,
     results: list[dict] = [dict(EMPTY_TAGS) for _ in files]
     unreadable_flags = [False] * len(files)
     workers = min(READ_WORKERS, len(files))
+    index_of = {path: index for index, path in enumerate(files)}
 
     def read(path: Path) -> tuple[dict, bool]:
         info = read_info(path)
         return tag_values(info), bool(info.error)
 
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures = {submit_with_context(pool, read, path): i
-               for i, path in enumerate(files)}
+    futures = bounded_submit(pool, read, files)
     cancelled = False
     try:
-        for done, future in enumerate(as_completed(futures), start=1):
+        for done, (path, future) in enumerate(futures, start=1):
             cancel.check()
-            i = futures[future]
+            i = index_of[path]
             try:
                 results[i], failed = future.result()
             except Exception:
@@ -362,8 +362,7 @@ def probe_many(files: list[Path], report=None, cancel=None,
                 report(done, files[i].name)
     except Cancelled:
         cancelled = True
-        for future in futures:
-            future.cancel()
+        futures.cancel()
         raise
     finally:
         pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
@@ -373,11 +372,16 @@ def probe_many(files: list[Path], report=None, cancel=None,
     return results
 
 
-def _verify_written(path: Path, updates: dict) -> None:
-    """Read the written values back; a missing value is a failure, not success."""
+def _verify_written(path: Path, updates: dict, label: str = "") -> None:
+    """Read the written values back; a missing value is a failure, not success.
+
+    ``label`` names the file in the message when ``path`` is a temporary copy
+    that is checked before it replaces the original.
+    """
     info = read_info(path)
+    name = label or path.name
     if info.error:
-        raise RuntimeError(f"tags could not be read back: {path.name}")
+        raise RuntimeError(f"tags could not be read back: {name}")
     for key, value in updates.items():
         if key not in TAG_FIELDS:
             continue
@@ -388,7 +392,7 @@ def _verify_written(path: Path, updates: dict) -> None:
                       for part in item.split(";") if part.strip()]
         if actual != expected:
             raise RuntimeError(
-                f"tag '{key}' could not be written: {path.name}")
+                f"tag '{key}' could not be written: {name}")
 
 
 def write_tags(path: Path, updates: dict) -> bool:
@@ -396,20 +400,26 @@ def write_tags(path: Path, updates: dict) -> bool:
 
     Returns ``True`` on success and raises ``RuntimeError`` on any failure,
     including when no writing tool is installed. The return value therefore
-    never hides a failure.
+    never hides a failure.  Both backends verify the written values on their
+    temporary copy *before* it replaces the original, so a failed check never
+    leaves a changed file behind without a matching undo entry.
     """
     path = Path(path)
     wrote = False
+    first_error: Exception | None = None
     try:
         wrote = _write_mutagen(path, updates) is not False
-    except Exception:  # noqa: BLE001 - mutagen may be missing or fail
+    except Exception as error:  # noqa: BLE001 - mutagen may be missing or fail
         wrote = False
+        first_error = error
     if wrote:
         _verify_written(path, updates)
         return True
     try:
         wrote = _write_ffmpeg(path, updates) is not False
-    except RuntimeError:
+    except RuntimeError as error:
+        if first_error is not None:
+            raise RuntimeError(f"{error} (mutagen: {first_error})") from error
         raise
     except Exception as error:  # noqa: BLE001 - normalize every writer failure
         raise RuntimeError(
@@ -421,7 +431,7 @@ def write_tags(path: Path, updates: dict) -> bool:
 
 
 def _write_mutagen(path: Path, updates: dict) -> bool:
-    """Tag a temporary copy, then replace the original atomically."""
+    """Tag a temporary copy, verify it, then replace the original atomically."""
     path = Path(path).resolve()
     descriptor, temporary = tempfile.mkstemp(
         dir=path.parent, prefix=f".sortiton-{path.name[:40]}.",
@@ -431,6 +441,9 @@ def _write_mutagen(path: Path, updates: dict) -> bool:
     try:
         shutil.copy2(path, temp)
         _write_mutagen_inplace(temp, updates)
+        # Verify before publishing: a failed read-back must leave the original
+        # untouched, otherwise the file is changed without an undo entry.
+        _verify_written(temp, updates, label=path.name)
         try:
             shutil.copystat(path, temp)
         except OSError:
@@ -575,7 +588,11 @@ def _write_ffmpeg(path: Path, updates: dict) -> bool:
     command = ["ffmpeg", "-v", "error", "-y", "-i", str(path),
                "-map", "0", "-c", "copy", "-map_metadata", "0"]
     for key, value in updates.items():
-        command += ["-metadata", f"{'date' if key == 'year' else key}={value}"]
+        name = "date" if key == "year" else key
+        command += ["-metadata", f"{name}={value}"]
+        # Ogg/Opus keep their Vorbis comments in the stream, not in the
+        # container: without the stream form the value is silently dropped.
+        command += ["-metadata:s:a:0", f"{name}={value}"]
     command.append(str(temp))
     try:
         try:
@@ -594,6 +611,8 @@ def _write_ffmpeg(path: Path, updates: dict) -> bool:
                 stderr = stderr.decode("utf-8", "replace")
             detail = stderr.strip() or str(error)
             raise RuntimeError(f"ffmpeg could not write {path.name}: {detail}") from error
+        # Verify the remuxed copy before it replaces the original.
+        _verify_written(temp, updates, label=path.name)
         try:
             shutil.copystat(str(path), str(temp))
         except OSError:

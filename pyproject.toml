@@ -7,7 +7,7 @@ name = "sortiton"
 # Keep in sync with sortiton/__init__.py::__version__ - tests/test_public_api.py::test_version
 # fails when they drift apart. It cannot be read from there: the entry script
 # sortiton.py sits next to the package, and setuptools would load that file.
-version = "2.0.1"
+version = "2.0.2"
 description = "Sort a music library: clean tags, rename files, tidy folders"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -27,13 +27,16 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Topic :: Multimedia :: Sound/Audio",
 ]
-# PySide6 is the graphical interface.  mutagen is optional: without it,
-# ffprobe/ffmpeg do the tag work.  ffmpeg itself comes from the distribution.
-dependencies = ["PySide6>=6.8"]
+# The command line needs no GUI toolkit: PySide6 lives in the "gui" extra, so
+# ``pip install sortiton`` stays small and works on a headless machine.
+# mutagen is optional as well: without it, ffprobe/ffmpeg do the tag work.
+# ffmpeg itself comes from the distribution.
+dependencies = []
 
 [project.optional-dependencies]
+gui = ["PySide6>=6.8"]
 mutagen = ["mutagen>=1.42"]
-dev = ["pylint>=3.0", "pyinstaller>=6.0"]
+dev = ["pylint>=3.0", "pyinstaller>=6.0", "PySide6>=6.8"]
 
 [project.urls]
 Homepage = "https://github.com/Chuu2byou/Sortiton"
