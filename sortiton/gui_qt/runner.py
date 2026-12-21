@@ -185,6 +185,8 @@ class FingerprintRunner(QObject):
         super().__init__(parent)
         self._lock = threading.Lock()
         self._pending: dict[tuple[str, str], object] = {}
+        #: Key the worker is computing right now; requests for it are coalesced.
+        self._active_key: tuple[str, str] | None = None
         #: Newest result per key, readable without waiting for the signal.
         self._results: dict[tuple[str, str], str] = {}
         self._thread: threading.Thread | None = None
@@ -194,7 +196,7 @@ class FingerprintRunner(QObject):
         """Queue one computation; False when that key is already queued."""
         key = (kind, path)
         with self._lock:
-            if self._stopped or key in self._pending:
+            if self._stopped or key in self._pending or key == self._active_key:
                 return False
             while len(self._pending) >= MAX_PENDING_FINGERPRINTS:
                 self._pending.pop(next(iter(self._pending)))
@@ -213,11 +215,16 @@ class FingerprintRunner(QObject):
                     return
                 # Newest first: the path the user is typing now matters most.
                 (kind, path), compute = self._pending.popitem()
+                self._active_key = (kind, path)
             try:
                 value = compute(path)
             except Exception:  # noqa: BLE001 - a fingerprint must never crash the window
                 value = "-"
             with self._lock:
+                self._active_key = None
+                if self._stopped:
+                    self._thread = None
+                    return
                 self._results[(kind, path)] = value
             self.done.emit(kind, path, value)
 
@@ -231,6 +238,7 @@ class FingerprintRunner(QObject):
         with self._lock:
             self._stopped = True
             self._pending.clear()
+            self._active_key = None
             self._results.clear()
 
     def wait(self, timeout: float) -> bool:

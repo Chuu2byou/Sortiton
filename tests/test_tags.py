@@ -316,6 +316,20 @@ def test_wav_tags_roundtrip_and_missing_value_is_not_success() -> None:
                 tags.write_tags(wav, {"title": "Nicht geschrieben"})
 
 
+@pytest.mark.skipif(importlib.util.find_spec("mutagen") is None, reason="mutagen not installed")
+def test_wav_without_ffprobe_is_readable_through_mutagen(tmp_path) -> None:
+    """A WAV without ID3 tags is not unreadable just because ffprobe is missing."""
+    from sortiton import tags
+    from _support import _write_wav
+
+    wav = tmp_path / "track.wav"
+    _write_wav(wav)
+    with mock.patch.object(tags.shutil, "which", return_value=None):
+        info = tags.read_info(wav)
+    check("the WAV is readable", not info.error, info.error)
+    check("the WAV stream is read", info.codec == "WAVE", info.codec)
+
+
 def test_mutagen_verifies_the_temporary_copy_before_replacing() -> None:
     """A failed read-back leaves the original bytes and no undo entry.
 

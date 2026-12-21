@@ -1296,13 +1296,27 @@ def test_background_fingerprint_invalidates_a_preview_of_a_changed_subfolder(
 
 def test_fingerprint_runner_coalesces_a_burst_of_requests(qt_app) -> None:
     """One walk per distinct path, not one per keystroke."""
+    import threading
+
     from sortiton.gui_qt.runner import FingerprintRunner
 
     runner = FingerprintRunner()
     seen: list[str] = []
     runner.done.connect(lambda _kind, path, _value: seen.append(path))
-    for _ in range(20):
-        runner.request("folder", "/music", lambda path: "x")
+    started = threading.Event()
+    release = threading.Event()
+
+    def walk(path: str) -> str:
+        started.set()
+        assert release.wait(10)
+        return "x"
+
+    assert runner.request("folder", "/music", walk)
+    assert started.wait(10)
+    # The burst arrives while the first walk is still running.
+    for _ in range(19):
+        assert not runner.request("folder", "/music", walk)
+    release.set()
     assert runner.wait_idle(10)
     qt_app.processEvents()
     assert seen == ["/music"], seen

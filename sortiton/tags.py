@@ -112,9 +112,11 @@ def _mutagen_info(path: Path) -> TrackInfo | None:
         _stream_info(info, handle)
         info.has_cover = _mutagen_cover(handle)
         tags = getattr(handle, "tags", None)
-        if isinstance(handle, (WAVE, AIFF)) and not isinstance(tags, ID3):
+        if (isinstance(handle, (WAVE, AIFF)) and not isinstance(tags, ID3)
+                and shutil.which("ffprobe") is not None):
             # RIFF/AIFF metadata may live in an INFO chunk mutagen does not
             # expose; let ffprobe read that instead of reporting empty tags.
+            # Without ffprobe the stream data mutagen read is still a result.
             return None
         if isinstance(tags, ID3):
             _read_id3(info, tags)
@@ -122,7 +124,7 @@ def _mutagen_info(path: Path) -> TrackInfo | None:
             _read_mp4(info, handle)
         elif isinstance(handle, ASF):
             _read_asf(info, tags)
-        else:
+        elif tags is not None:
             _read_vorbis(info, handle)
         return info
     except Exception:  # noqa: BLE001 - unsupported format or a broken file
