@@ -23,6 +23,9 @@ Sortiton organises music on Linux: clean tags, rename files, sort into folders.
 | Source (Python 3.12+) | `pipx install "git+https://github.com/Chuu2byou/Sortiton.git"` |
 
 Releases include PySide6 and mutagen; `ffmpeg` is required.
+The command line needs no GUI toolkit: PySide6 lives in the `gui` extra, so a
+headless machine installs without it and `sortiton-gui` then explains what is
+missing. For the window from source: `pipx inject sortiton PySide6`.
 Optional: `pipx inject sortiton mutagen` for faster tag writing.
 
 Data lives in `~/.local/share/sortiton/`; `SORTITON_DATA_DIR` changes it.
@@ -182,6 +185,11 @@ next normal undo.
 ## Development
 
 Run `tools/checks.sh` and `tools/build_app.sh`; see `CONTRIBUTING.md`.
+
+`tools/roundtrip.sh <sortiton-command>` writes real tags, checks them with
+`ffprobe` and undoes the run again. The release workflow runs it against the
+frozen CLI, the wheel and the packed tarball, so a broken tag writer fails the
+build instead of the user.
 
 The window keeps the folder check off the GUI thread: typing in a path field
 queues one background walk per path, and a change it finds invalidates the

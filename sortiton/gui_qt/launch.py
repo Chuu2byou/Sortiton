@@ -17,7 +17,9 @@ def pyside_problem() -> str | None:
     except ImportError as error:
         return (
             "ERROR: PySide6 is not available.\n"
-            "Install it with:\n"
+            "The command line works without it; the window needs the GUI extra:\n"
+            "  pip install 'sortiton[gui]'\n"
+            "or directly:\n"
             "  pip install PySide6\n"
             f"Details: {error}"
         )

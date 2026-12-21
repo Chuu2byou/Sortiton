@@ -14,7 +14,9 @@ python3 sortiton_qt.py                  # window
 ```
 
 `requirements.txt` holds the runtime dependencies (PySide6 and optional
-mutagen); the development tools live in `requirements-dev.txt`.
+mutagen); the development tools live in `requirements-dev.txt`. In
+`pyproject.toml` PySide6 is the `gui` extra, so `pip install sortiton` gives a
+working command line on a headless machine.
 
 ## Checks
 
@@ -22,6 +24,7 @@ mutagen); the development tools live in `requirements-dev.txt`.
 tools/checks.sh                # every check, summary at the end
 tools/screenshot.sh            # regenerate the README screenshot
 tools/build_app.sh             # freeze the program (tar.gz, --appimage)
+tools/roundtrip.sh sortiton.py # write real tags, check them, undo them
 ```
 
 `tools/checks.sh` runs all steps on its own and ends with a line like
@@ -34,6 +37,7 @@ python3 -m pytest                                 # Qt interface runs offscreen
 python3 sortiton.py --help
 python3 sortiton.py rules
 python3 sortiton.py export --help
+tools/roundtrip.sh sortiton.py                    # needs ffmpeg/ffprobe
 pylint sortiton sortiton_qt.py tests tools
 pylint sortiton.py
 bandit -r sortiton sortiton.py sortiton_qt.py tests tools -ll
@@ -151,12 +155,13 @@ The scripts in the main folder are entry points; the logic lives in the
 | `sortiton/gui_qt/launch.py` | Qt start-up (checks PySide6) |
 | `tools/checks.sh` | Runs every check (syntax, imports, pytest, pylint, security, CLI) |
 | `tools/build_app.sh` | Freezes the program for the release (tar.gz, `--appimage`) |
+| `tools/roundtrip.sh` | Writes real tags with a built program, checks them with `ffprobe` and undoes the run |
 | `packaging/` | AppImage glue: `AppRun` and the `.desktop` entry |
 | `tools/screenshot.sh` | Takes the README screenshot on a synthetic demo library |
 | `tests/test_*.py` | Pytest modules, one per topic (public API, config, rules, CLI, i18n, file ops, tags, tasks, features, export, journal, redaction, the shared feature form and the Qt window) |
 | `my_rules.ini` | Your own rules (read automatically) |
 | `assets/` | Icons in three colours: `icon*.svg` (source) and `icon*.png`; copy one over `assets/icon.png` to switch, plus the screenshot |
-| `requirements.txt` | Runtime dependencies (`PySide6`, optional `mutagen`) |
+| `requirements.txt` | Runtime dependencies (`PySide6`, optional `mutagen`); the wheel keeps PySide6 in the `gui` extra |
 | `requirements-dev.txt` | Development tools (`pytest`, `pylint`, `pyinstaller`, `bandit`, `pip-audit`, `detect-secrets`) - not needed to run Sortiton |
 | `.pylintrc` | Pylint configuration for the CI (errors only) |
 | `.markdownlint.jsonc` | markdownlint configuration (allows the `<img>` app icon) |

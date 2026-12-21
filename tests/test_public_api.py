@@ -54,3 +54,41 @@ def test_read_extensions() -> None:
     check("AUDIO_EXTENSIONS keeps the read-only formats out",
           not {".mp4", ".oga", ".aif"} & config.AUDIO_EXTENSIONS,
           str(sorted(config.AUDIO_EXTENSIONS)))
+
+
+def test_cli_does_not_need_the_gui_toolkit() -> None:
+    """The command line imports without PySide6; only the window needs it."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "sys.modules['PySide6'] = None\n"
+        "import sortiton.cli\n"
+        "from sortiton.gui_qt import launch\n"
+        "problem = launch.pyside_problem()\n"
+        "assert problem and 'gui' in problem, problem\n"
+        "print('ok')\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], cwd=BASE,
+                            capture_output=True, text=True, timeout=120,
+                            check=False)
+    check("the CLI imports without PySide6", result.returncode == 0,
+          result.stderr.strip()[-400:])
+    check("the window explains the missing extra", "ok" in result.stdout,
+          result.stdout)
+
+
+def test_gui_extra_is_declared_and_optional() -> None:
+    """PySide6 is an extra, not a hard dependency of the package."""
+    import tomllib
+
+    data = tomllib.loads((BASE / "pyproject.toml").read_text(encoding="utf-8"))
+    project = data["project"]
+    check("PySide6 is not a hard dependency",
+          not any("PySide6" in item for item in project.get("dependencies", [])),
+          str(project.get("dependencies")))
+    extras = project.get("optional-dependencies", {})
+    check("the gui extra installs PySide6",
+          any("PySide6" in item for item in extras.get("gui", [])),
+          str(extras.get("gui")))
