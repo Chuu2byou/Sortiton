@@ -5,7 +5,7 @@
 # requirements.txt stays the list of runtime dependencies: users need ffmpeg;
 # PySide6 and optionally mutagen come from pip, nothing from this file.
 
-pylint>=3.0
+pylint>=3.0,<6
 
 # Test runner for the pytest modules in tests/.
 pytest>=8

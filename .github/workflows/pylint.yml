@@ -30,7 +30,7 @@ jobs:
           libxcb-render-util0 libxcb-shape0 libxcb-xkb1 libdbus-1-3 libx11-xcb1
     - name: Install dependencies
       run: |
-        pip install pylint pytest -r requirements.txt
+        pip install "pylint>=3,<6" pytest -r requirements.txt
     - name: Analysing the code with pylint
       run: |
         python -m pylint sortiton sortiton_qt.py tests tools

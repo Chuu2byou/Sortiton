@@ -36,7 +36,7 @@ dependencies = []
 [project.optional-dependencies]
 gui = ["PySide6>=6.8"]
 mutagen = ["mutagen>=1.42"]
-dev = ["pylint>=3.0", "pyinstaller>=6.0", "PySide6>=6.8"]
+dev = ["pylint>=3.0,<6", "pyinstaller>=6.0", "PySide6>=6.8"]
 
 [project.urls]
 Homepage = "https://github.com/Chuu2byou/Sortiton"
