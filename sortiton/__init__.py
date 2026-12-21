@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import importlib
 
-__version__ = "2.0.1"
+__version__ = "2.0.2"
 
 #: Public name -> module that defines it.
 _EXPORTS: dict[str, str] = {
