@@ -139,7 +139,7 @@ jobs:
       run: |
         mkdir -p /tmp/tarball-test
         tar -xzf dist/sortiton-*-linux-*.tar.gz -C /tmp/tarball-test
-        tools/roundtrip.sh /tmp/tarball-test/sortiton-*/sortiton
+        tools/roundtrip.sh /tmp/tarball-test/Sortiton-*/sortiton
     - name: Write the checksum file
       run: |
         cd dist

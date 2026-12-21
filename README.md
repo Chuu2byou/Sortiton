@@ -19,7 +19,7 @@ Sortiton organises music on Linux: clean tags, rename files, sort into folders.
 | Variant | Usage |
 | --- | --- |
 | `Sortiton-*.AppImage` | `chmod +x`, needs `libfuse2` |
-| `sortiton-*.tar.gz` | Unpack, run `Sortiton/Sortiton` |
+| `sortiton-*.tar.gz` | Unpack, run `Sortiton-*/Sortiton/Sortiton` or `Sortiton-*/sortiton` |
 | Source (Python 3.12+) | `pipx install "git+https://github.com/Chuu2byou/Sortiton.git"` |
 
 Releases include PySide6 and mutagen; `ffmpeg` is required.
