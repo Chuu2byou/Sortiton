@@ -696,7 +696,6 @@ def test_sort_worker_stops_before_the_next_file_after_cancel() -> None:
 
 def test_tags_workers_stop_even_when_completion_observer_is_delayed() -> None:
     """Tag workers check cancellation independently of main-thread result handling."""
-    from concurrent.futures import as_completed
     from sortiton import tasks
     from sortiton.cancel import CancelToken
 
@@ -714,18 +713,29 @@ def test_tags_workers_stop_even_when_completion_observer_is_delayed() -> None:
             cancel.cancel()
             return True
 
-        def delayed_observer(futures):
-            return iter(list(as_completed(futures)))
+        def delayed_observer(pool, function, items, limit=None):
+            """Collect every result before the first one is handed to the caller."""
+            real = output.bounded_submit(pool, function, items,
+                                         limit or output.MAX_PENDING_JOBS)
+
+            class _Delayed:
+                def __iter__(self):
+                    return iter(list(real))
+
+                def cancel(self):
+                    real.cancel()
+
+            return _Delayed()
 
         args = SimpleNamespace(folder=folder, apply=True, backup=False, cancel=cancel)
-        from sortiton import journal
+        from sortiton import journal, output
         from sortiton.tasks import tags as tag_tasks
 
         with mock.patch.object(tag_tasks, "WRITE_WORKERS", 1), \
                 mock.patch.object(tag_tasks, "probe_many",
                                   return_value=[dict(tags) for _path in sources]), \
                 mock.patch.object(tag_tasks, "write_tags", side_effect=write_and_cancel), \
-                mock.patch.object(tag_tasks, "as_completed", side_effect=delayed_observer), \
+                mock.patch.object(tag_tasks, "bounded_submit", side_effect=delayed_observer), \
                 mock.patch.object(journal, "record_failure") as failure:
             rc = tasks.cmd_tags(args)
 
@@ -1241,3 +1251,77 @@ def test_rename_reports_a_target_that_appeared_during_the_run(tmp_path: Path) ->
     check("the conflict is reported", rc == 1, str(rc))
     check("the foreign file is preserved", target.read_bytes() == b"foreign")
     check("the source is preserved", track.read_bytes() == b"original")
+
+
+def test_failed_backup_after_copies_reports_the_partial_effect(tmp_path: Path) -> None:
+    """A backup that fails after the copies exist must not look like a refusal.
+
+    The regression: ``tags --apply --backup`` copied the files first and then
+    aborted with "the backup is not complete" - the target folder already held
+    the copies, but nothing said so.
+    """
+    from sortiton import tasks
+    from sortiton.tasks import common, tags as tag_tasks
+
+    source = tmp_path / "music"
+    target = tmp_path / "library"
+    source.mkdir()
+    target.mkdir()
+    (source / "track.mp3").write_bytes(b"audio")
+    tags = {"artist": "Artist ", "album_artist": "", "album": "",
+            "title": "Song", "genre": ""}
+    lines: list[str] = []
+
+    args = SimpleNamespace(folder=str(source), target=str(target), apply=True,
+                           backup=True)
+    with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]), \
+            mock.patch.object(tag_tasks, "backup_files", return_value=None), \
+            mock.patch.object(common, "message",
+                              side_effect=lambda text="": lines.append(text)):
+        rc = tasks.cmd_tags(args)
+
+    check("the run stops with an input error", rc == 2, str(rc))
+    check("the copy really exists", (target / "track.mp3").is_file())
+    check("the partial effect is named",
+          any("track.mp3" in line or "library" in line for line in lines), str(lines))
+    check("the message is not just the bare abort",
+          any("already" in line or "bereits" in line for line in lines), str(lines))
+
+
+def test_sort_backup_failure_reports_the_placed_files(tmp_path: Path) -> None:
+    """``all`` in copy mode: a failed tag backup keeps the placed copies visible."""
+    from sortiton import tasks
+    from sortiton.tasks import common, sort
+
+    source = tmp_path / "music"
+    target = tmp_path / "library"
+    source.mkdir()
+    target.mkdir()
+    (source / "track.mp3").write_bytes(b"audio")
+    tags = {"artist": "Artist", "album_artist": "", "album": "Album",
+            "title": "Song", "genre": "", "track": "", "disc": "", "year": ""}
+    state = {"files": [source / "track.mp3"], "tags": {}, "paths": {},
+             "tag_diffs": {}, "original_tags": {}, "current": {},
+             "unreadable": []}
+    state["tags"][source / "track.mp3"] = dict(tags)
+    state["original_tags"][source / "track.mp3"] = dict(tags)
+    state["tag_diffs"][source / "track.mp3"] = ({"artist": "Artist"},
+                                                {"artist": "Artist"})
+    lines: list[str] = []
+
+    args = SimpleNamespace(source=str(source), target=str(target),
+                           pattern="%artist% - %title%", move=False, apply=True,
+                           backup=True, pipeline_state=state)
+    with mock.patch.object(sort, "probe_many", return_value=[dict(tags)]), \
+            mock.patch.object(sort, "backup_files", return_value=None), \
+            mock.patch.object(common, "message",
+                              side_effect=lambda text="": lines.append(text)):
+        rc = tasks.cmd_sort(args)
+
+    placed = target / "Artist" / "Album" / "Artist - Song.mp3"
+    check("the run stops with an input error", rc == 2, str(rc))
+    check("the copy was placed before the backup failed", placed.is_file())
+    check("the partial effect is reported",
+          any("already" in line or "bereits" in line for line in lines), str(lines))
+    check("the counters name the placed file",
+          current_stats("sort").get("changed") == 1, str(current_stats("sort")))

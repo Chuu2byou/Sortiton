@@ -5,6 +5,7 @@ from __future__ import annotations
 from _support import (
     BASE,
     Path,
+    _write_wav,
     SimpleNamespace,
     _FakeTTY,
     check,
@@ -23,7 +24,7 @@ def test_cli() -> None:
     check("--help is English", "Clean tags" in help_out.stdout)
 
     with tempfile.TemporaryDirectory() as tmp:
-        (Path(tmp) / "track.mp3").write_bytes(b"\x00" * 64)
+        _write_wav(Path(tmp) / "track.wav")
         prev = subprocess.run(
             [sys.executable, str(BASE / "sortiton.py"), "tags", tmp],
             capture_output=True, text=True, check=False,
@@ -31,6 +32,20 @@ def test_cli() -> None:
                  "SORTITON_RULES": str(Path(tmp) / "my_rules.ini")})
         check("preview run works", prev.returncode == 0, prev.stderr.strip()[:120])
         check("preview says files", "Files" in prev.stdout)
+
+
+def test_cli_reports_a_library_it_cannot_read() -> None:
+    """A folder of unreadable files is a failure, not a clean preview."""
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "track.mp3").write_bytes(b"\x00" * 64)
+        run = subprocess.run(
+            [sys.executable, str(BASE / "sortiton.py"), "tags", tmp],
+            capture_output=True, text=True, check=False,
+            env={**os.environ, "SORTITON_LOG_DIR": str(Path(tmp) / "logs"),
+                 "SORTITON_RULES": str(Path(tmp) / "my_rules.ini")})
+        check("an unreadable library fails", run.returncode == 1, str(run.returncode))
+        check("the run says nothing could be read",
+              "could be read" in run.stdout, run.stdout[-200:])
 
 
 def test_german_cli() -> None:

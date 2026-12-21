@@ -117,6 +117,8 @@ EN: dict[str, str] = {
     "fixes.warn.empty": "    note: an empty value deletes the '{field}' field",
     "fixes.skip.changed": ("  line {line}: {path} [{field}] - value changed "
                            "(expected '{expected}', found '{current}'), skipped"),
+    "fixes.skip.late": ("  line {line}: {path} [{field}] - value changed since the preview "
+                        "(expected '{expected}'), not written"),
     "fixes.row_error": "  line {line}: rejected - {reason}",
     "fixes.error.csv": "  ERROR: CSV file not found: {path}",
     "fixes.error.read": "  ERROR: cannot read {path}: {error}",
@@ -144,6 +146,9 @@ EN: dict[str, str] = {
     "dedupe.label.target": "  Move to  : {value}",
     "dedupe.mode.content": "identical file content",
     "dedupe.mode.tags": "same artist + title + album + duration",
+    "dedupe.mode.tags.hint": ("  note: tag mode is a heuristic - different encodings of "
+                              "the same recording may be grouped, files that sound alike "
+                              "but carry different tags are not."),
     "dedupe.found": "  Found {groups} duplicate group(s) - {files} file(s) can move.",
     "dedupe.group": "  Group {index}: keeping `{keeper}`, moving {count} file(s)",
     "dedupe.move": "    `{source}`  ->  `{target}`",
@@ -286,13 +291,16 @@ EN: dict[str, str] = {
                                "{n_fp}/{n_total} files had a fingerprint; base threshold "
                                "{threshold:.0%})"),
     "export.report.fp.note": ("_The rating combines audio similarity, artist+title, album, "
-                              "duration and a duplicate marker in the file name. A high "
-                              "fingerprint value alone does not prove an identical "
-                              "recording. Versions, covers, instrumentals, edits and "
-                              "different language versions can reach high similarity too. "
-                              "A technical quality hint names a variant with a higher "
-                              "bitrate for likely duplicates but never deletes or prefers "
-                              "anything automatically._"),
+                              "duration and a duplicate marker in the file name. The "
+                              "percentage of a group is the *weakest confirmed link* "
+                              "inside it, not the similarity of every single pair: "
+                              "further files can be attached through a chain of similar "
+                              "recordings. A high fingerprint value alone does not prove "
+                              "an identical recording. Versions, covers, instrumentals, "
+                              "edits and different language versions can reach high "
+                              "similarity too. A technical quality hint names a variant "
+                              "with a higher bitrate for likely duplicates but never "
+                              "deletes or prefers anything automatically._"),
     "export.report.fp.bucket.title": "### {title} ({count} groups)",
     "export.report.fp.bucket.sehr_wahrscheinlich": "Very likely a real duplicate",
     "export.report.fp.bucket.wahrscheinlich": "Likely duplicate",
@@ -437,6 +445,11 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
     "task.ok": "  OK: {name}",
     "task.error.file": "  ERROR '{name}': {error}",
     "task.error.unreadable": "  SKIPPED (no reader could read it): {name}",
+    "task.unreadable.count": ("  Unreadable: {count} of {total} file(s) - they were "
+                              "neither checked nor changed."),
+    "task.tags.nothing": "  Nothing to change - every readable file is already clean.",
+    "task.tags.none_readable": ("  ERROR: none of the {total} file(s) could be read. "
+                                "That is a reading problem, not a clean library."),
     "task.skip.symlink": "  SKIPPED (symbolic link, left unchanged): {name}",
     "task.progress.backup": "backing up …",
     "task.backup.done": "  Backup of {count} file(s): {path}",
@@ -446,6 +459,9 @@ There are {n} file(s) in {parts} part(s). Start with the summary.
                                "Partial backup: {path}"),
     "task.backup.aborted": "  Run stopped: the requested backup is not complete.",
     "task.copy.aborted": "  Run stopped: the copy is not complete.",
+    "task.copy.partial": ("  WARNING: {count} copy/copies already exist in {path}. "
+                          "The run stopped, but the target folder is no longer "
+                          "untouched - those files stay there."),
     "task.backup.file_error": "  BACKUP FAILED '{name}': {error}",
     "task.scan.done": "  {files} files · {albums} albums · {artists} artists",
     "task.tags.done": "  Done. Files changed: {changed} / {total}",
@@ -830,6 +846,7 @@ vocaloid = Vocaloid
     "gui.result.planned": "changes planned",
     "gui.result.analysed": "files analysed",
     "gui.result.skipped": "skipped",
+    "gui.result.unreadable": "unreadable (not checked)",
     "gui.result.kept": "kept (explicitly chosen)",
     "gui.result.errors": "errors",
     "gui.result.tags_changed": "tags cleaned",

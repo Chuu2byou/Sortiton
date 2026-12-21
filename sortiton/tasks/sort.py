@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import i18n, journal
@@ -11,12 +11,11 @@ from ..backup import backup_files
 from ..cancel import NO_CANCEL, Cancelled
 from ..config import COPY_WORKERS, FALLBACK_ARTIST
 from ..files import build_name, free_target, iter_audio, safe_name, same_content
-from ..output import (banner, current_run_context, message, progress,
-                      report_plan, report_stats, require_run_context,
-                      submit_with_context)
+from ..output import (banner, bounded_submit, current_run_context, message,
+                      progress, report_plan, report_stats, require_run_context)
 from ..tags import probe_many
 from .common import (CmdArgs, _check_task_paths, _finish, _no_clobber_copy,
-                     _no_clobber_move, _target_name)
+                     _no_clobber_move, _report_partial_copies, _target_name)
 from .tags import apply_tag_plan
 
 
@@ -75,17 +74,18 @@ def _place_files(plan: list[tuple[Path, Path]], target: Path, move: bool,
                 errors += 1
                 message(i18n.t("task.error.file", name=source.name, error=error))
 
+    def place_pair(pair: tuple[Path, Path]) -> None:
+        place(*pair)
+
     pool = ThreadPoolExecutor(max_workers=COPY_WORKERS)
-    futures = [submit_with_context(pool, place, source, destination)
-               for source, destination in plan]
+    futures = bounded_submit(pool, place_pair, plan)
     try:
-        for done, future in enumerate(as_completed(futures), start=1):
+        for done, (_item, future) in enumerate(futures, start=1):
             cancel.check()
             future.result()
             progress(done, len(plan), i18n.t("task.progress.sorting"))
     except Cancelled:
-        for future in futures:
-            future.cancel()
+        futures.cancel()
         raise
     finally:
         pool.shutdown(wait=True)
@@ -220,6 +220,12 @@ def cmd_sort(args: CmdArgs) -> int:
                     return 130
                 if backup_folder is None:
                     message(i18n.t("task.backup.aborted"))
+                    # The copies are already in the library; the run must not
+                    # look like a refusal that changed nothing.
+                    _report_partial_copies(target, list(placed_files.values()))
+                    report_stats("sort", files=total, changed=placed,
+                                 skipped=skipped, unreadable=len(unreadable),
+                                 errors=errors + 1, applied=True)
                     return 2
             try:
                 written, tag_errors = apply_tag_plan(tag_plan, cancel)
@@ -240,5 +246,6 @@ def cmd_sort(args: CmdArgs) -> int:
             {"done": processed, "total": total, "skipped": skipped},
             changed=processed, errors=total_errors, applied=args.apply)
     report_stats("sort", files=total, changed=processed, skipped=skipped,
-                 errors=total_errors, applied=bool(args.apply))
+                 unreadable=len(unreadable), errors=total_errors,
+                 applied=bool(args.apply))
     return 1 if total_errors else 0

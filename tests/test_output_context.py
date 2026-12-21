@@ -198,3 +198,39 @@ def test_all_uses_its_own_stage_counters(monkeypatch, tmp_path):
         assert report.stats["all"]["tags_changed"] == count
         assert report.stats["all"]["renamed"] == count
         assert report.stats["all"]["sorted_files"] == count
+
+
+def test_bounded_submit_keeps_the_queue_small():
+    """A huge library never queues more than the limit at once."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    submitted: list[int] = []
+
+    def work(item: int) -> int:
+        submitted.append(item)
+        return item
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = output.bounded_submit(pool, work, range(50), limit=4)
+        # Before the first result is consumed only the first batch may exist.
+        assert len(submitted) <= 4, submitted
+        results = [future.result() for _item, future in futures]
+
+    assert sorted(results) == list(range(50))
+
+
+def test_bounded_submit_cancel_drops_queued_jobs():
+    """Cancelling stops the remaining jobs instead of draining them."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    started: list[int] = []
+
+    def work(item: int) -> int:
+        started.append(item)
+        return item
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        futures = output.bounded_submit(pool, work, range(100), limit=2)
+        futures.cancel()
+        assert list(futures) == []
+    assert len(started) <= 2, started

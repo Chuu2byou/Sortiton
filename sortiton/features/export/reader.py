@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 
 from ... import config, output
 from ...cancel import NO_CANCEL, Cancelled
@@ -95,20 +95,23 @@ def scan(root, workers, cancel=None):
     total = len(files)
 
     results: list = [None] * total
+    index_of = {path: index for index, path in enumerate(files)}
+
+    def read_indexed(path):
+        return read_file(root, path)
+
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures = {output.submit_with_context(pool, read_file, root, path): index
-               for index, path in enumerate(files)}
+    futures = output.bounded_submit(pool, read_indexed, files)
     cancelled = False
     try:
-        for done, future in enumerate(as_completed(futures), start=1):
+        for done, (path, future) in enumerate(futures, start=1):
             cancel.check()
-            index = futures[future]
+            index = index_of[path]
             results[index] = future.result()
             output.progress(done, total, files[index].name)
     except Cancelled:
         cancelled = True
-        for future in futures:
-            future.cancel()
+        futures.cancel()
         raise
     finally:
         pool.shutdown(wait=not cancelled, cancel_futures=cancelled)

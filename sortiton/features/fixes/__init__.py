@@ -132,7 +132,7 @@ def cmd_fixes(args: CmdArgs) -> int:
         output.message()
         output.message(i18n.t("fixes.writing", count=changed))
         done = 0
-        for action in actions:
+        for path, group in _group_by_file(actions):
             try:
                 cancel.check()
             except Cancelled:
@@ -140,21 +140,30 @@ def cmd_fixes(args: CmdArgs) -> int:
                 _report(rows, done, len(skipped), errors, args, backup_folder)
                 return 130
             try:
-                _write(action)
-                done += 1
-                output.message(i18n.t("task.ok", name=action.path.name))
+                written, stale = _write_group(path, group)
+                done += written
+                errors += len(stale)
+                for action in stale:
+                    output.message(i18n.t("fixes.skip.late", line=action.line,
+                                          path=action.path.name,
+                                          field=action.field,
+                                          expected=action.current))
+                if written:
+                    output.message(i18n.t("task.ok", name=path.name))
             except journal.JournalCompletionError as error:
-                journal.record_failure("tags", error, path=str(action.path),
-                                       before={action.field: action.current})
+                journal.record_failure("tags", error, path=str(path),
+                                       before={action.field: action.current
+                                               for action in group})
                 errors += 1
                 output.message(i18n.t("journal.error.stopped"))
-                output.message(i18n.t("task.error.file", name=action.path.name,
+                output.message(i18n.t("task.error.file", name=path.name,
                                       error=error))
             except Exception as error:  # noqa: BLE001 - one file must not stop the rest
-                journal.record_failure("tags", error, path=str(action.path),
-                                       before={action.field: action.current})
+                journal.record_failure("tags", error, path=str(path),
+                                       before={action.field: action.current
+                                               for action in group})
                 errors += 1
-                output.message(i18n.t("task.error.file", name=action.path.name,
+                output.message(i18n.t("task.error.file", name=path.name,
                                       error=error))
             changed = done
 
@@ -231,15 +240,49 @@ def _prepare(rows: list[parse.FixRow], root: Path | None
     return actions, skipped, problems
 
 
-def _write(action: _Action) -> None:
-    """Write one correction: intent before the write, completion after it."""
-    before = {action.field: action.current}
-    after = {action.field: action.new}
-    operation = journal.begin("tags", path=str(action.path), before=before,
-                              after=after)
-    write_tags(action.path, after)
-    journal.complete("tags", operation, path=str(action.path), before=before,
-                     after=after, state=journal.file_state(action.path))
+def _group_by_file(actions: list[_Action]) -> list[tuple[Path, list[_Action]]]:
+    """The actions of one file together, in the order the CSV named them.
+
+    One file gets one write and one journal pair: several rows for the same
+    file used to rewrite the container once per row, and a failure in the
+    middle left the file half corrected.
+    """
+    groups: dict[Path, list[_Action]] = {}
+    for action in actions:
+        groups.setdefault(action.path, []).append(action)
+    return list(groups.items())
+
+
+def _write_group(path: Path, actions: list[_Action]) -> tuple[int, list[_Action]]:
+    """Write every correction of one file in a single step.
+
+    The expected values are checked again right before the write: the file may
+    have changed between the preview and ``--apply``.  Returns the number of
+    written fields and the actions whose value no longer matched.
+    """
+    info = read_info(path)
+    if info.error:
+        raise OSError(i18n.t("fixes.error.unreadable", path=path))
+    before: dict[str, str] = {}
+    after: dict[str, str] = {}
+    stale: list[_Action] = []
+    for action in actions:
+        current = info.joined(action.field, JOIN_SEP).strip()
+        matches = (_same_value(current, action.current)
+                   if action.field in MULTI_VALUE_FIELDS
+                   else current == action.current.strip())
+        if not matches:
+            stale.append(action)
+            continue
+        before[action.field] = action.current
+        after[action.field] = action.new
+    if not after:
+        return 0, stale
+    operation = journal.begin("tags", path=str(path), before=before, after=after)
+    write_tags(path, after)
+    journal.complete("tags", operation, path=str(path), before=before,
+                     after=after, state=journal.file_state(path))
+    return len(after), stale
 
 
 

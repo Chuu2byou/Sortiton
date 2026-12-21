@@ -449,11 +449,12 @@ def test_export_cli() -> None:
 
 
 def test_export_cache_migration() -> None:
-    """Migrate the old fingerprint cache once.
+    """Migrate the old fingerprint cache file, but never trust its entries.
 
     The legacy cache lives in ``$XDG_CACHE_HOME/musik_export``, the new one in
-    ``SORTITON_CACHE_DIR/fingerprints``. With the old file copied over, a run
-    has to serve every file from the cache and call ``fpcalc`` for none of them.
+    ``SORTITON_CACHE_DIR/fingerprints``. The file is copied over, yet its
+    entries carry a second-based timestamp and no version key: they are
+    recomputed instead of being served as if they were current.
     """
     import hashlib
     import json
@@ -502,11 +503,15 @@ def test_export_cache_migration() -> None:
         check("migration copies the legacy cache into the new place",
               migrated.is_file(), str(migrated))
         check("the legacy cache is kept (copy, not move)", legacy.is_file())
-        check("a migrated cache has nothing to compute (todo == 0)",
-              calls == [], str(calls))
-        check("every file is served from the cache", len(fps) == len(recs), str(fps))
-        check("the cached fingerprints are used",
-              all(fps.get(i) == [1, 2, 3] for i in range(len(recs))), str(fps))
+        check("legacy entries are not trusted", sorted(calls) == sorted(
+            str(root / name) for name in ("a.flac", "b.flac")), str(calls))
+        check("every file gets a fresh fingerprint", len(fps) == len(recs), str(fps))
+        check("the recomputed fingerprints are used",
+              all(fps.get(i) == [9, 9, 9] for i in range(len(recs))), str(fps))
+        rewritten = json.loads(migrated.read_text(encoding="utf-8"))
+        check("the migrated file is rewritten in the current format",
+              all(entry["k"].startswith("v") for entry in rewritten.values()),
+              str(rewritten))
 
 
 def test_cancel() -> None:
@@ -837,9 +842,9 @@ def test_fingerprint_cache_rejects_invalid_entries() -> None:
         stat = (root / "c.flac").stat()
         cache_file.write_text(json.dumps({
             "a.flac": ["kein", "dict"],
-            "b.flac": {"meta": [64, 0], "k": "len3", "fp": "kein liste"},
-            "c.flac": {"meta": [stat.st_size, int(stat.st_mtime)],
-                       "k": "len3", "fp": [7, 7, 7]},
+            "b.flac": {"meta": [64, 0], "k": "v2-len3", "fp": "kein liste"},
+            "c.flac": {"meta": [stat.st_size, stat.st_mtime_ns],
+                       "k": "v2-len3", "fp": [7, 7, 7]},
         }), encoding="utf-8")
 
         calls: list[str] = []
@@ -868,6 +873,52 @@ def test_fingerprint_cache_rejects_invalid_entries() -> None:
         check("the recomputed entries are stored",
               written["a.flac"]["fp"] == [1, 2, 3]
               and written["b.flac"]["fp"] == [1, 2, 3], str(written))
+
+
+def test_fingerprint_cache_notices_a_rewrite_in_the_same_second() -> None:
+    """A file rewritten within one second must not be served from the cache.
+
+    The regression: the cache compared ``int(st_mtime)``, so a same-size
+    rewrite inside the same second looked unchanged and the old fingerprint
+    was reused for a different recording.
+    """
+    import unittest.mock as mock
+    from dataclasses import replace
+
+    from sortiton import config as cfg
+    from sortiton.features.export import fingerprint
+
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        root = work / "music"
+        root.mkdir()
+        track = root / "a.flac"
+        track.write_bytes(b"\x00" * 64)
+        recs = [{"path": "a.flac"}]
+        calls: list[str] = []
+
+        def fake_fpcalc(path, _secs, _cancel=None):
+            calls.append(Path(path).name)
+            return [len(calls), 2, 3], ""
+
+        paths = replace(cfg.current_paths(), cache_dir=work / "cache")
+        with cfg.use_paths(paths), \
+                mock.patch.object(fingerprint, "run_fpcalc", fake_fpcalc), \
+                mock.patch("sortiton.output.message"), \
+                mock.patch("sortiton.output.progress"):
+            first = fingerprint.compute_fingerprints(recs, root, 3, 1, work)
+            check("the first run computes the fingerprint",
+                  first.get(0) == [1, 2, 3] and calls == ["a.flac"], str(first))
+
+            # Same size, same second, different content: only the nanosecond
+            # part of the timestamp tells the two writes apart.
+            stat = track.stat()
+            track.write_bytes(b"\x01" * 64)
+            os.utime(track, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1000))
+            second = fingerprint.compute_fingerprints(recs, root, 3, 1, work)
+
+        check("the rewrite is noticed", calls == ["a.flac", "a.flac"], str(calls))
+        check("the new fingerprint is used", second.get(0) == [2, 2, 3], str(second))
 
 
 def test_fingerprint_index_drops_common_values() -> None:

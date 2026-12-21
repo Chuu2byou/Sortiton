@@ -11,7 +11,7 @@ import time
 from array import array
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ... import config, i18n, output
@@ -30,6 +30,13 @@ FP_POS_BITS = 20
 FP_POS_MASK = (1 << FP_POS_BITS) - 1
 FP_POLL_SECS = 0.2
 FP_TIMEOUT_SECS = 600.0
+
+CACHE_VERSION = 2
+"""Version of the cache entry format.
+
+Bump it whenever the stored metadata or the fingerprint meaning changes: an
+entry of another version is recomputed instead of being trusted.
+"""
 
 
 def run_fpcalc(path: Path | str, secs: int,
@@ -142,7 +149,7 @@ def compute_fingerprints(recs, root: Path, secs: int,
         cache = {}
     if not isinstance(cache, dict):
         cache = {}
-    cache_key = f"len{secs}"
+    cache_key = f"v{CACHE_VERSION}-len{secs}"
     active_paths = {r["path"] for r in recs}
     cache_size = len(cache)
     # Discard invalid or stale cache entries.
@@ -155,7 +162,9 @@ def compute_fingerprints(recs, root: Path, secs: int,
             st = (root / r["path"]).stat()
         except OSError:
             continue
-        meta = [st.st_size, int(st.st_mtime)]
+        # Nanoseconds, not seconds: two writes inside the same second used to
+        # look identical and served a fingerprint of the previous file.
+        meta = [st.st_size, st.st_mtime_ns]
         entry = _cache_entry(cache.get(r["path"]), cache_key)
         if entry is not None and entry[0] == meta:
             fps[i] = entry[1]
@@ -176,10 +185,10 @@ def compute_fingerprints(recs, root: Path, secs: int,
     failed = 0
     failed_paths = []
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures = [output.submit_with_context(pool, work, item) for item in todo]
+    futures = output.bounded_submit(pool, work, todo)
     cancelled = False
     try:
-        for n, future in enumerate(as_completed(futures), 1):
+        for n, (_item, future) in enumerate(futures, 1):
             cancel.check()
             i, meta, fp, error = future.result()
             if fp:
@@ -192,8 +201,7 @@ def compute_fingerprints(recs, root: Path, secs: int,
             output.progress(n, len(todo), i18n.t("export.fp.progress"))
     except Cancelled:
         cancelled = True
-        for future in futures:
-            future.cancel()
+        futures.cancel()
         raise
     finally:
         pool.shutdown(wait=not cancelled, cancel_futures=cancelled)

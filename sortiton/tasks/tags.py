@@ -6,7 +6,7 @@ import csv
 import io
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import i18n, journal
@@ -14,14 +14,15 @@ from ..cancel import NO_CANCEL, Cancelled
 from ..config import WRITE_WORKERS
 from ..fileops import atomic_write_new_text
 from ..files import iter_audio
-from ..output import (banner, colorize, message, progress, report_plan,
-                      report_stats, require_run_context, submit_with_context)
+from ..output import (banner, bounded_submit, colorize, message, progress,
+                      report_plan, report_stats, require_run_context)
 from ..rules import clean_artist, clean_genre, clean_text_field
 from ..rules import snapshot as rules_snapshot
 from ..settings import resolve_track_format
 from ..tags import TAG_FIELDS, probe_many, write_tags
 from ..backup import backup_files
-from .common import (CmdArgs, _check_task_paths, _copy_tree, _finish)
+from .common import (CmdArgs, _check_task_paths, _copy_tree, _existing_copies,
+                     _finish, _report_partial_copies)
 
 #: ``1``, ``01`` or ``3/12`` - only these forms are normalised.
 _NUMBER_RE = re.compile(r"^(\d+)(?:/\d+)?$")
@@ -152,17 +153,18 @@ def apply_tag_plan(plan: list[tuple[Path, dict, dict]], cancel,
                     failed.append(path)
                 message(i18n.t("task.error.file", name=path.name, error=error))
 
+    def store_entry(entry: tuple[Path, dict, dict]) -> None:
+        store(*entry)
+
     pool = ThreadPoolExecutor(max_workers=WRITE_WORKERS)
-    futures = [submit_with_context(pool, store, path, before, diff)
-               for path, before, diff in plan]
+    futures = bounded_submit(pool, store_entry, plan)
     try:
-        for done, future in enumerate(as_completed(futures), start=1):
+        for done, (_entry, future) in enumerate(futures, start=1):
             cancel.check()
             future.result()
             progress(done, changed, i18n.t("task.progress.writing"))
     except Cancelled:
-        for future in futures:
-            future.cancel()
+        futures.cancel()
         raise
     finally:
         pool.shutdown(wait=True)
@@ -206,6 +208,7 @@ def cmd_tags(args: CmdArgs) -> int:
             return 130
         if copy_errors:
             message(i18n.t("task.copy.aborted"))
+            _report_partial_copies(target, _existing_copies(mapping))
             return 2
         copied = len(mapping)
         copy_mapping = mapping
@@ -301,8 +304,14 @@ def cmd_tags(args: CmdArgs) -> int:
 
     changed = len(plan)
     errors = 0
+    unreadable_count = len(unreadable)
     for path in unreadable:
         message(i18n.t("task.error.unreadable", name=path.name))
+    if unreadable_count:
+        # "Nothing to change" and "nothing could be read" are different
+        # results: the second one is a failure, not a clean run.
+        message(i18n.t("task.unreadable.count", count=unreadable_count,
+                       total=total))
     backup_folder: Path | None = None
     done_count = 0
 
@@ -319,6 +328,9 @@ def cmd_tags(args: CmdArgs) -> int:
                 return 130
             if backup_folder is None:
                 message(i18n.t("task.backup.aborted"))
+                # The copies exist already; a bare "aborted" would read as if
+                # the target folder were still untouched.
+                _report_partial_copies(target, _existing_copies(copy_mapping))
                 return 2
         failed_paths: list[Path] = []
         try:
@@ -338,10 +350,20 @@ def cmd_tags(args: CmdArgs) -> int:
     if copied:
         message(i18n.t("task.copied", count=copied))
 
+    if total and unreadable_count == total:
+        # No file could be read: reporting "0 changes" would look like a
+        # library that is already clean.
+        message(i18n.t("task.tags.none_readable", total=total))
+        errors += 1
+    elif not changed and not unreadable_count:
+        message(i18n.t("task.tags.nothing"))
+
     _finish("task.tags.done", {"changed": changed, "total": total},
             changed=changed, errors=errors, applied=args.apply,
             hint="task.hint.apply")
     report_stats("tags", files=total, changed=changed, copied=copied,
-                 skipped=total - changed, errors=errors, applied=bool(args.apply),
+                 skipped=max(total - changed - unreadable_count, 0),
+                 unreadable=unreadable_count, errors=errors,
+                 applied=bool(args.apply),
                  backup=str(backup_folder) if backup_folder else "")
     return 1 if errors else 0

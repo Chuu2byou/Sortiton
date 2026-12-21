@@ -44,7 +44,7 @@ from .dialogs import RestoreDialog, SettingsDialog
 from .fields import PathEdit, link_label
 from .preview_table import PreviewTable
 from .rules_dialog import RulesDialog
-from .runner import ScanRunner, TaskRunner
+from .runner import FingerprintRunner, ScanRunner, TaskRunner
 from .tools import ToolsPage
 from .widgets import SegmentedControl, StatusDot
 
@@ -65,6 +65,12 @@ _FOOTER_MIN_GAP = 20
 
 #: Seconds a folder/file fingerprint stays valid while the user types.
 FINGERPRINT_TTL = 2.0
+
+#: Seconds the write permission waits for a pending background fingerprint.
+FINGERPRINT_WAIT = 2.0
+
+#: Fingerprints kept in memory; the oldest entry is dropped beyond this.
+FINGERPRINT_CACHE_MAX = 64
 
 
 class MainWindow(QMainWindow):
@@ -119,6 +125,10 @@ class MainWindow(QMainWindow):
         self._save_timer.setInterval(400)
         self._save_timer.timeout.connect(self._save_folders)
         self._fingerprint_cache: dict[tuple[str, str], tuple[tuple, float, str]] = {}
+        #: Bumped when a background walk finds a change the cheap stat missed.
+        self._fingerprint_revision: dict[tuple[str, str], int] = {}
+        self._fingerprints = FingerprintRunner(self)
+        self._fingerprints.done.connect(self._fingerprint_done)
 
         self._load_window_icon()
         self._build()
@@ -478,6 +488,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         self._save_geometry()
+        self._fingerprints.stop()
         self._close_with_running_task(event)
 
     def moveEvent(self, event) -> None:  # noqa: N802 (Qt naming)
@@ -812,20 +823,23 @@ class MainWindow(QMainWindow):
         except OSError:
             return "-"
 
-    def _cached_fingerprint(self, kind: str, path: str, compute,
-                            fresh: bool = False) -> str:
-        """Memoise an expensive fingerprint behind a cheap validity check.
+    def _fingerprint_token(self, kind: str, path: str,
+                           fresh: bool = False) -> tuple:
+        """Cheap, stable signature entry for one external input.
 
         ``_signature`` runs on every keystroke; walking a 20k-file library or
-        hashing a large CSV each time made typing lag by hundreds of
-        milliseconds.  The cached value is reused only while the cheap guard
-        (the stat of the folder or file itself) is unchanged and the entry is
-        younger than :data:`FINGERPRINT_TTL`, so an edit is still noticed
-        immediately and a change deeper in the tree within a couple of
-        seconds.  A run start or end clears the cache entirely.
+        hashing a large CSV there made typing lag by hundreds of milliseconds.
+        The signature therefore carries only the cheap guard (the stat of the
+        folder or file itself) plus a revision counter, and the expensive walk
+        runs in :class:`FingerprintRunner` off the GUI thread.  A change the
+        guard cannot see - a file rewritten inside a subfolder - bumps the
+        revision when the walk finds it, which invalidates the preview just as
+        a changed guard does.
 
-        ``fresh`` bypasses the cache: the write permission of a page must not
-        rest on a value that is up to :data:`FINGERPRINT_TTL` seconds old.
+        ``fresh`` is used for the write permission: it waits for a pending
+        walk, recomputes the fingerprint synchronously and bumps the revision
+        if the value differs from the last known one.  A write must never rest
+        on a value that is up to :data:`FINGERPRINT_TTL` seconds old.
         """
         if not path:
             return "-"
@@ -833,12 +847,61 @@ class MainWindow(QMainWindow):
         guard = self._fingerprint_guard(kind, path)
         now = time.monotonic()
         cached = self._fingerprint_cache.get(key)
-        if (not fresh and cached is not None and cached[0] == guard
-                and now - cached[1] < FINGERPRINT_TTL):
-            return cached[2]
-        value = compute(path)
+        if fresh:
+            # The write permission must not rest on a value that is up to
+            # FINGERPRINT_TTL seconds old, but the walk still belongs in the
+            # background thread: queue it, wait for it, read its result.
+            self._fingerprints.request(
+                kind, path, lambda target, kind=kind: self._compute_fingerprint(
+                    kind, target))
+            self._fingerprints.wait_idle(FINGERPRINT_WAIT)
+            value = self._fingerprints.result(kind, path)
+            if value is None:
+                # The walk did not finish in time; a click may pay for it.
+                value = self._compute_fingerprint(kind, path)
+            self._store_fingerprint(key, guard, value, now)
+        elif (cached is None or cached[0] != guard
+                or now - cached[1] >= FINGERPRINT_TTL):
+            self._fingerprints.request(
+                kind, path, lambda target, kind=kind: self._compute_fingerprint(
+                    kind, target))
+        return f"{guard}|{self._fingerprint_revision.get(key, 0)}"
+
+    def _remember_fingerprint(self, key: tuple[str, str], guard: tuple,
+                              value: str, now: float) -> None:
+        """Store one fingerprint and keep the cache from growing without bound."""
         self._fingerprint_cache[key] = (guard, now, value)
-        return value
+        if len(self._fingerprint_cache) > FINGERPRINT_CACHE_MAX:
+            oldest = min(self._fingerprint_cache,
+                         key=lambda entry: self._fingerprint_cache[entry][1])
+            self._fingerprint_cache.pop(oldest, None)
+            self._fingerprint_revision.pop(oldest, None)
+
+    def _compute_fingerprint(self, kind: str, path: str) -> str:
+        return self._hash_file(path) if kind == "file" else self._hash_folder(path)
+
+    def _store_fingerprint(self, key: tuple[str, str], guard: tuple,
+                           value: str, now: float) -> bool:
+        """Remember a fingerprint; True when it differs from the known one."""
+        previous = self._fingerprint_cache.get(key)
+        self._remember_fingerprint(key, guard, value, now)
+        if previous is not None and previous[2] != value:
+            self._fingerprint_revision[key] = self._fingerprint_revision.get(key, 0) + 1
+            return True
+        return False
+
+    def _fingerprint_done(self, kind: str, path: str, value: str) -> None:
+        """A background walk finished; invalidate the preview if it found news."""
+        key = (kind, path)
+        guard = self._fingerprint_guard(kind, path)
+        cached = self._fingerprint_cache.get(key)
+        if cached is not None and cached[0] != guard:
+            # The folder changed while the walk ran, so the value describes a
+            # state that is already gone. Leaving the cache stale makes the
+            # next signature queue a new walk instead of trusting it.
+            return
+        if self._store_fingerprint(key, guard, value, time.monotonic()):
+            self._refresh_preview_states()
 
     @staticmethod
     def _fingerprint_guard(kind: str, path: str) -> tuple:
@@ -852,8 +915,8 @@ class MainWindow(QMainWindow):
         return (stat.st_mtime_ns, stat.st_ino)
 
     def _file_fingerprint(self, path: str, fresh: bool = False) -> str:
-        """Hash an external input file so stale previews become invalid."""
-        return self._cached_fingerprint("file", path, self._hash_file, fresh)
+        """Signature entry of an external input file."""
+        return self._fingerprint_token("file", path, fresh)
 
     def _hash_file(self, path: str) -> str:
         candidate = Path(path).expanduser()
@@ -868,8 +931,8 @@ class MainWindow(QMainWindow):
             return "-"
 
     def _folder_fingerprint(self, folder: str, fresh: bool = False) -> str:
-        """Track audio files so changes outside the Qt fields invalidate previews."""
-        return self._cached_fingerprint("folder", folder, self._hash_folder, fresh)
+        """Signature entry of a folder; the walk itself runs in the background."""
+        return self._fingerprint_token("folder", folder, fresh)
 
     def _hash_folder(self, folder: str) -> str:
         root = Path(folder).expanduser()
@@ -1081,6 +1144,10 @@ class MainWindow(QMainWindow):
             if kind in ("tags", "rename") and values.get("copied"):
                 rows.insert(1, (colours["TEXT_MUTED"], "•", values.get("copied", 0),
                                 i18n.t("gui.result.copied")))
+            if values.get("unreadable"):
+                # A file nobody could read is not "skipped because clean".
+                rows.insert(2, (colours["YELLOW"], "⚠", values.get("unreadable", 0),
+                                i18n.t("gui.result.unreadable")))
             if kind == "restore" and values.get("kept"):
                 # An explicitly chosen "keep copies" is not a conflict.
                 rows.insert(2, (colours["TEXT_MUTED"], "•", values.get("kept", 0),
@@ -1397,7 +1464,9 @@ class MainWindow(QMainWindow):
         self._plans[page_key] = preview.begin_plan(page_key, source, target)
         self._plan_rows[page_key] = PlanRows(source, target)
         self._plan_steps[page_key] = []
-        self._fingerprint_cache.clear()
+        # The signature recorded here is the baseline the write permission is
+        # compared against, so the pending walks must have delivered first.
+        self._fingerprints.wait_idle(FINGERPRINT_WAIT)
         self._job_signature = self._signature(page_key)
         self._job_applied = bool(getattr(args, "apply", False))
         self._set_buttons(False)
@@ -1505,7 +1574,6 @@ class MainWindow(QMainWindow):
         self.cancel_button.hide()
         preview.finish(self._plans, self._job_page, self._job_signature,
                        self._job_applied, rc)
-        self._fingerprint_cache.clear()
         self._set_buttons(True)
         self._refresh_preview_states()
         colours = palette.colours(self._theme)

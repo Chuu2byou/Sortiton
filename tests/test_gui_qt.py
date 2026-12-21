@@ -209,6 +209,27 @@ def test_tool_path_fields_follow_every_folder_role(qt_app) -> None:
 
 def test_preview_fills_table_and_enables_write(qt_app, window, tmp_path) -> None:
     """A preview run reports its plan and unlocks the write button."""
+    import unittest.mock as mock
+
+    from sortiton.tasks import tags as tag_tasks
+
+    source = tmp_path / "music"
+    source.mkdir()
+    (source / "track.mp3").write_bytes(b"not audio")
+    tags = {"artist": "Artist ", "album_artist": "", "album": "",
+            "title": "Song", "genre": ""}
+
+    window._pages["tags"]["source"].setText(str(source))
+    with mock.patch.object(tag_tasks, "probe_many", return_value=[dict(tags)]):
+        run_and_wait(qt_app, window, "tags")
+
+    assert window._preview_summary.text()
+    assert window._pages["tags"]["execute"].isEnabled()
+
+
+def test_unreadable_files_do_not_unlock_the_write_button(qt_app, window,
+                                                         tmp_path) -> None:
+    """A run where no file could be read is a failure, not a clean library."""
     source = tmp_path / "music"
     source.mkdir()
     (source / "track.mp3").write_bytes(b"not audio")
@@ -216,8 +237,9 @@ def test_preview_fills_table_and_enables_write(qt_app, window, tmp_path) -> None
     window._pages["tags"]["source"].setText(str(source))
     run_and_wait(qt_app, window, "tags")
 
-    assert window._preview_summary.text()
-    assert window._pages["tags"]["execute"].isEnabled()
+    assert not window._pages["tags"]["execute"].isEnabled()
+    assert window._last_result_values.get("unreadable") == 1
+    assert window._last_result_values.get("errors") == 1
 
 
 def test_editing_inputs_invalidates_preview(qt_app, window, tmp_path) -> None:
@@ -1200,3 +1222,88 @@ def test_rename_apply_from_the_window_uses_the_previewed_paths(
     assert (source / "C.mp3").read_bytes() == b"first"
     assert (source / "A.mp3").read_bytes() == b"second"
     assert not list(source.glob("* (2).mp3"))
+
+
+def test_signature_does_not_walk_the_folder_on_the_gui_thread(
+        qt_app, window, tmp_path) -> None:
+    """Typing in a path field must not walk the library in the GUI thread.
+
+    The regression: ``_signature`` hashed the whole folder on every keystroke,
+    which made typing lag by hundreds of milliseconds on a large library.
+    """
+    import unittest.mock as mock
+
+    import threading
+
+    source = tmp_path / "music"
+    source.mkdir()
+    (source / "track.mp3").write_bytes(b"audio")
+    window._pages["tags"]["source"].setText(str(source))
+    qt_app.processEvents()
+    # The field change already queued a walk; let it finish before measuring.
+    assert window._fingerprints.wait_idle(10)
+    qt_app.processEvents()
+
+    # A folder the window has not seen yet: the next signature must queue it.
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    (fresh / "track.mp3").write_bytes(b"audio")
+    threads: list[str] = []
+    with mock.patch.object(
+            window, "_hash_folder",
+            side_effect=lambda folder: threads.append(
+                threading.current_thread().name) or "x"):
+        window._pages["tags"]["source"].setText(str(fresh))
+        window._signature("tags")
+        window._signature("tags")
+        assert threading.current_thread().name not in threads, \
+            "the folder was walked in the GUI thread"
+        assert window._fingerprints.wait_idle(10)
+
+    # The walk happens in the background and reports back through a signal.
+    assert window._fingerprints.wait_idle(10)
+    qt_app.processEvents()
+    assert threads, "the folder was never walked"
+
+
+def test_background_fingerprint_invalidates_a_preview_of_a_changed_subfolder(
+        qt_app, window, tmp_path) -> None:
+    """A change the cheap stat cannot see still invalidates the preview."""
+    source = tmp_path / "music"
+    sub = source / "sub"
+    sub.mkdir(parents=True)
+    track = sub / "track.mp3"
+    track.write_bytes(b"original")
+    window._pages["tags"]["source"].setText(str(source))
+    qt_app.processEvents()
+    # The first signature queues the walk; the second one sees its result.
+    window._signature("tags")
+    assert window._fingerprints.wait_idle(10)
+    qt_app.processEvents()
+    before = window._signature("tags")
+
+    # Same folder timestamp, same file size - only the content differs.
+    folder_stat = source.stat()
+    track.write_bytes(b"modified")
+    os.utime(track, ns=(track.stat().st_atime_ns, track.stat().st_mtime_ns))
+    os.utime(source, ns=(folder_stat.st_atime_ns, folder_stat.st_mtime_ns))
+
+    window._fingerprints.request("folder", str(source), window._hash_folder)
+    assert window._fingerprints.wait_idle(10)
+    qt_app.processEvents()
+    assert window._signature("tags") != before
+
+
+def test_fingerprint_runner_coalesces_a_burst_of_requests(qt_app) -> None:
+    """One walk per distinct path, not one per keystroke."""
+    from sortiton.gui_qt.runner import FingerprintRunner
+
+    runner = FingerprintRunner()
+    seen: list[str] = []
+    runner.done.connect(lambda _kind, path, _value: seen.append(path))
+    for _ in range(20):
+        runner.request("folder", "/music", lambda path: "x")
+    assert runner.wait_idle(10)
+    qt_app.processEvents()
+    assert seen == ["/music"], seen
+    runner.stop()

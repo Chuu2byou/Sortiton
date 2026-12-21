@@ -7,13 +7,13 @@ import os
 import shutil
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .cancel import NO_CANCEL, Cancelled
 from .config import MUTAGEN_AVAILABLE, READ_WORKERS
-from .output import submit_with_context
+from .output import bounded_submit
 
 TAG_FIELDS = ("artist", "album_artist", "album", "title", "genre",
               "track", "disc", "year")
@@ -338,19 +338,19 @@ def probe_many(files: list[Path], report=None, cancel=None,
     results: list[dict] = [dict(EMPTY_TAGS) for _ in files]
     unreadable_flags = [False] * len(files)
     workers = min(READ_WORKERS, len(files))
+    index_of = {path: index for index, path in enumerate(files)}
 
     def read(path: Path) -> tuple[dict, bool]:
         info = read_info(path)
         return tag_values(info), bool(info.error)
 
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures = {submit_with_context(pool, read, path): i
-               for i, path in enumerate(files)}
+    futures = bounded_submit(pool, read, files)
     cancelled = False
     try:
-        for done, future in enumerate(as_completed(futures), start=1):
+        for done, (path, future) in enumerate(futures, start=1):
             cancel.check()
-            i = futures[future]
+            i = index_of[path]
             try:
                 results[i], failed = future.result()
             except Exception:
@@ -362,8 +362,7 @@ def probe_many(files: list[Path], report=None, cancel=None,
                 report(done, files[i].name)
     except Cancelled:
         cancelled = True
-        for future in futures:
-            future.cancel()
+        futures.cancel()
         raise
     finally:
         pool.shutdown(wait=not cancelled, cancel_futures=cancelled)

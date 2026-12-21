@@ -34,6 +34,7 @@ _EXPORTS: dict[str, str] = {
     "RunReport": "output",
     "TagPlanEvent": "output",
     "banner": "output",
+    "bounded_submit": "output",
     "close_log_file": "output",
     "current_run_context": "output",
     "latest_log_file": "output",

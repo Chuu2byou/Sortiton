@@ -11,8 +11,8 @@ from ..output import (banner, message, progress, report_plan, report_stats,
                       require_run_context)
 from ..rename_plan import RenameStep, plan_renames, plan_state, state_matches
 from ..tags import probe_many
-from .common import (CmdArgs, _check_task_paths, _copy_tree, _finish,
-                     _no_clobber_move)
+from .common import (CmdArgs, _check_task_paths, _copy_tree, _existing_copies,
+                     _finish, _no_clobber_move, _report_partial_copies)
 
 
 def _stale_step(steps: list[RenameStep]) -> RenameStep | None:
@@ -219,6 +219,7 @@ def cmd_rename(args: CmdArgs) -> int:
             return 130
         if copy_errors:
             message(i18n.t("task.copy.aborted"))
+            _report_partial_copies(target, _existing_copies(mapping))
             return 2
         copied = len(mapping)
         copy_mapping = mapping
@@ -278,5 +279,6 @@ def cmd_rename(args: CmdArgs) -> int:
     _finish("task.rename.done", {"renamed": renamed, "skipped": skipped},
             changed=renamed, errors=errors, applied=args.apply)
     report_stats("rename", files=total, changed=renamed, copied=copied,
-                 skipped=skipped, errors=errors, applied=bool(args.apply))
+                 skipped=skipped, unreadable=len(unreadable), errors=errors,
+                 applied=bool(args.apply))
     return 1 if errors else 0
