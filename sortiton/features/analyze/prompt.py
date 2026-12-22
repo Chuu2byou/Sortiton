@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 
 from ... import i18n
 from ..export.report import TSV_HEAD
 from .export_reader import ExportData, TrackRow
 
-PROMPT_VERSION = "4"
+PROMPT_VERSION = "5"
 """Version of the prompt wording; bump it when any prompt text changes."""
 
-MAX_OUTPUT_TOKENS = 1536
+MAX_OUTPUT_TOKENS = 2560
 """Upper bound for the model reply, also used by the context budget check."""
+
+GROUP_COLUMN = "gruppe"
+"""Extra TSV column that marks group boundaries inside a packed chunk."""
+
+MAX_FIXES_PER_CHUNK = MAX_OUTPUT_TOKENS // 100
+"""Fixes that realistically fit into ``MAX_OUTPUT_TOKENS`` (~100 tokens each)."""
+
+TRUNCATION_MAX_TOKENS = 4096
+"""Ceiling for the doubled output budget after a truncated reply."""
 
 FINDING_CATEGORIES = ("genre", "artist", "album", "ordner", "cover", "track",
                       "duplikat", "sonstiges")
@@ -33,6 +43,13 @@ class Chunk:
     rows: tuple[TrackRow, ...] = ()
     report_text: str = ""
     columns: tuple[str, ...] = tuple(TSV_HEAD)
+    row_groups: tuple[str, ...] = ()
+
+    @property
+    def payload_columns(self) -> tuple[str, ...]:
+        """The TSV columns of :attr:`payload`, including the group marker."""
+        columns = self.columns or tuple(TSV_HEAD)
+        return columns + (GROUP_COLUMN,) if self.kind == "rows" else columns
 
     @property
     def payload(self) -> str:
@@ -40,9 +57,13 @@ class Chunk:
         if self.kind != "rows":
             return self.report_text
         columns = self.columns or tuple(TSV_HEAD)
-        header = "\t".join(columns)
-        lines = ["\t".join(row.cells.get(column, "") for column in columns)
-                 for row in self.rows]
+        header = "\t".join(self.payload_columns)
+        lines = []
+        for position, row in enumerate(self.rows):
+            cells = [row.cells.get(column, "") for column in columns]
+            cells.append(self.row_groups[position] if position < len(self.row_groups)
+                         else self.group_label)
+            lines.append("\t".join(cells))
         return header + "\n" + "\n".join(lines) + "\n"
 
     @property
@@ -82,7 +103,11 @@ def _row_line(row: TrackRow, columns: tuple[str, ...]) -> str:
 
 def build_chunks(export: ExportData, chunk_chars: int,
                  lang: str | None = None) -> list[Chunk]:
-    """Build the deterministic overview and TSV chunks for one export."""
+    """Build the deterministic overview and packed TSV chunks for one export.
+
+    Rows are packed across groups up to ``chunk_chars``; the extra ``gruppe``
+    column keeps group boundaries visible inside a packed chunk.
+    """
     language = lang or export.lang or i18n.get_language()
     columns = tuple(export.columns or TSV_HEAD)
     chunks: list[Chunk] = []
@@ -95,33 +120,33 @@ def build_chunks(export: ExportData, chunk_chars: int,
     for row in export.rows:
         grouped.setdefault(_group_key(row), []).append(row)
 
-    header = "\t".join(columns)
+    header = "\t".join(columns + (GROUP_COLUMN,))
     header_size = len(header) + 1
+    current: list[TrackRow] = []
+    labels: list[str] = []
+    size = header_size
     for label in sorted(grouped, key=lambda key: (key.casefold(), key)):
-        rows = grouped[label]
-        current: list[TrackRow] = []
-        lines: list[str] = []
-        size = header_size
-        for row in rows:
+        for row in grouped[label]:
             line = _row_line(row, columns)
-            row_size = len(line) + 1
+            row_size = len(line) + 1 + len(label) + 1
             if current and size + row_size > chunk_chars:
-                chunks.append(Chunk(0, "rows", label, tuple(current),
-                                    "", columns))
-                current, lines, size = [], [], header_size
+                chunks.append(Chunk(0, "rows", labels[0], tuple(current), "",
+                                    columns, tuple(labels)))
+                current, labels, size = [], [], header_size
             current.append(row)
-            lines.append(line)
+            labels.append(label)
             size += row_size
             if len(current) == 1 and size > chunk_chars:
                 # A single overlong row gets its own chunk.
-                chunks.append(Chunk(0, "rows", label, tuple(current),
-                                    "", columns))
-                current, lines, size = [], [], header_size
-        if current:
-            chunks.append(Chunk(0, "rows", label, tuple(current), "", columns))
+                chunks.append(Chunk(0, "rows", label, tuple(current), "",
+                                    columns, tuple(labels)))
+                current, labels, size = [], [], header_size
+    if current:
+        chunks.append(Chunk(0, "rows", labels[0], tuple(current), "", columns,
+                            tuple(labels)))
 
     return [Chunk(index, chunk.kind, chunk.group_label, chunk.rows,
-                  chunk.report_text, chunk.columns)
+                  chunk.report_text, chunk.columns, chunk.row_groups)
             for index, chunk in enumerate(chunks, start=1)]
 
 
@@ -193,10 +218,10 @@ def build_schema(max_items: int, max_fixes: int) -> dict:
 
 
 def schema_limits(chunk: Chunk) -> tuple[int, int]:
-    """The ``maxItems`` limits for one chunk."""
+    """The ``maxItems`` limits for one chunk, bounded by the output budget."""
     row_count = len(chunk.rows)
     max_items = min(20, max(4, row_count // 5))
-    max_fixes = min(80, max(4, row_count))
+    max_fixes = min(MAX_FIXES_PER_CHUNK, max(4, row_count))
     return max_items, max_fixes
 
 
@@ -212,21 +237,51 @@ def user_prompt(export: ExportData, chunk: Chunk,
     rules_text = export.active_rules.strip() or i18n.t_in(
         language, "analyze.prompt.no_rules")
     kind_hint = i18n.t_in(language, f"analyze.prompt.{chunk.kind}")
-    columns = ", ".join(export.columns)
+    columns = ", ".join(chunk.payload_columns)
     return i18n.t_in(
         language, "analyze.prompt.user",
         active_rules=rules_text, kind_hint=kind_hint,
         columns=columns, data=chunk.payload)
 
 
-def prompt_budget(llm_ctx: int) -> int:
-    """Maximum combined length of system + user prompt in characters."""
-    return int(llm_ctx) * 2 - MAX_OUTPUT_TOKENS * 2
+def output_token_cap(llm_ctx: int) -> int:
+    """Ceiling for the doubled output budget after a truncated reply.
+
+    The cap is limited to a third of the context window, but never below
+    ``MAX_OUTPUT_TOKENS`` and never above ``TRUNCATION_MAX_TOKENS``.
+    """
+    return min(TRUNCATION_MAX_TOKENS, max(MAX_OUTPUT_TOKENS, int(llm_ctx) // 3))
+
+
+def estimate_tokens(text: str) -> int:
+    """Conservative token estimate without a tokenizer.
+
+    ASCII text is counted at four characters per token, CJK characters at one
+    token each and other non-ASCII characters at two characters per token.
+    That keeps Japanese/Korean data from being underestimated.
+    """
+    ascii_chars = cjk_chars = other_chars = 0
+    for char in text:
+        if char.isascii():
+            ascii_chars += 1
+        elif _is_cjk(char):
+            cjk_chars += 1
+        else:
+            other_chars += 1
+    return ascii_chars // 4 + cjk_chars + other_chars // 2 + 1
+
+
+def _is_cjk(char: str) -> bool:
+    """Whether ``char`` belongs to a script that costs about one token."""
+    name = unicodedata.name(char, "")
+    return any(marker in name for marker in
+               ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "IDEOGRAPH"))
 
 
 def fits_budget(system: str, user: str, llm_ctx: int) -> bool:
-    """Whether a request fits the conservative context heuristic."""
-    return len(system) + len(user) <= prompt_budget(llm_ctx)
+    """Whether a request fits the context window, estimated per script."""
+    return (estimate_tokens(system) + estimate_tokens(user)
+            + output_token_cap(llm_ctx) <= int(llm_ctx))
 
 
 build_system_prompt = system_prompt

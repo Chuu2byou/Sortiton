@@ -301,35 +301,69 @@ def test_chunking(tmp_path, fake_llm) -> None:
           .rstrip().endswith("lin"), overview.payload[-60:])
 
     row_chunks = [chunk for chunk in chunks if chunk.kind == "rows"]
-    labels = [chunk.group_label for chunk in row_chunks]
+    packed_labels = [label for chunk in row_chunks for label in chunk.row_groups]
     check("groups are sorted case-insensitively and keep their rows",
-          labels == sorted(labels, key=str.casefold), str(labels))
+          packed_labels == sorted(packed_labels, key=str.casefold),
+          str(packed_labels))
     check("Alpha precedes Beta precedes Long", {"Alpha", "Beta", "Long"}
-          == set(labels))
+          == set(packed_labels))
+    check("rows are packed across groups when the limit allows it",
+          len([c for c in prompt.build_chunks(data, 100000, "en")
+               if c.kind == "rows"]) == 1,
+          str([(c.group_label, len(c.rows))
+               for c in prompt.build_chunks(data, 100000, "en")]))
     for chunk in row_chunks:
         if len(chunk.rows) > 1:
             check("multi-row chunks fit chunk_chars",
                   len(chunk.payload) <= 200, str(len(chunk.payload)))
-        check("each chunk payload starts with the TSV header",
-              chunk.payload.splitlines()[0] == "\t".join(COLUMNS))
-    long_chunks = [chunk for chunk in row_chunks if chunk.group_label == "Long"]
+        check("each chunk payload starts with the TSV header plus group column",
+              chunk.payload.splitlines()[0]
+              == "\t".join(COLUMNS + (prompt.GROUP_COLUMN,)))
+        check("every data row carries its group label",
+              [line.rsplit("\t", 1)[1] for line in chunk.payload.splitlines()[1:]]
+              == list(chunk.row_groups), chunk.payload[:200])
+    long_chunks = [chunk for chunk in row_chunks if "Long" in chunk.row_groups]
     check("an overlong single row gets its own chunk",
           len(long_chunks) == 1 and len(long_chunks[0].rows) == 1
           and len(long_chunks[0].payload) > 200)
-    alpha = [chunk for chunk in row_chunks if chunk.group_label == "Alpha"]
+    alpha = [chunk for chunk in row_chunks if "Alpha" in chunk.row_groups]
     check("rows of one group keep their order",
-          [item.cells["title"] for chunk in alpha for item in chunk.rows]
+          [item.cells["title"] for chunk in alpha for item in chunk.rows
+           if item.cells["artist"] == "Alpha"]
           == [f"Song {i}" for i in range(6)])
 
     check("schema limits follow the chunk size",
           prompt.schema_limits(next(c for c in row_chunks
                                     if len(c.rows) == 1)) == (4, 4))
     wide = prompt.build_chunks(data, 100000, "en")
-    wide_rows = [c for c in wide if c.kind == "rows" and c.group_label == "Alpha"][0]
+    wide_rows = [c for c in wide if c.kind == "rows"][0]
     check("schema limits cap at 20 and follow row count",
-          prompt.schema_limits(wide_rows) == (4, 6))
-    check("budget formula is llm_ctx*2 - 2*MAX_OUTPUT_TOKENS",
-          prompt.prompt_budget(12288) == 12288 * 2 - prompt.MAX_OUTPUT_TOKENS * 2)
+          prompt.schema_limits(wide_rows) == (4, 10),
+          str(prompt.schema_limits(wide_rows)))
+    check("fix limit stays inside the output budget",
+          prompt.schema_limits(prompt.Chunk(
+              1, "rows", "G", tuple(data.rows) * 5, "", COLUMNS))[1]
+          == prompt.MAX_FIXES_PER_CHUNK)
+    check("token estimate counts ASCII at four characters per token",
+          prompt.estimate_tokens("abcd" * 25) == 26,
+          str(prompt.estimate_tokens("abcd" * 25)))
+    check("token estimate counts CJK at one token per character",
+          prompt.estimate_tokens("日本語のタイトル") == 9,
+          str(prompt.estimate_tokens("日本語のタイトル")))
+    check("token estimate counts other non-ASCII at two characters per token",
+          prompt.estimate_tokens("Ångström") == 3,
+          str(prompt.estimate_tokens("Ångström")))
+    check("budget check reserves the escalated output budget",
+          prompt.fits_budget("", "", 12288)
+          and not prompt.fits_budget("x" * 40000, "", 12288))
+    check("budget check rejects CJK text that the old heuristic accepted",
+          not prompt.fits_budget("", "日" * 9000, 12288))
+    check("output cap never drops below the normal budget",
+          prompt.output_token_cap(4096) == prompt.MAX_OUTPUT_TOKENS)
+    check("output cap stays inside the context window",
+          prompt.output_token_cap(12288) == prompt.TRUNCATION_MAX_TOKENS
+          and prompt.output_token_cap(8192) < prompt.TRUNCATION_MAX_TOKENS,
+          str(prompt.output_token_cap(8192)))
 
     server = fake_llm()
     rc = cmd_analyze(args_for(export_dir, tmp_path / "out-max",
@@ -546,6 +580,70 @@ def test_robust_replies(tmp_path, fake_llm, monkeypatch) -> None:
           not in server.httpd.requests[1]["json"],
           str([sorted(req["json"]) for req in server.httpd.requests]))
 
+    # Half-written JSON with finish_reason=length is truncation, not a bad reply:
+    # after the thinking fallback the retry doubles max_tokens.
+    partial = {"status": 200, "content": '{"befunde": [{"kategorie": "gen',
+               "finish_reason": "length"}
+    server = fake_llm(replies=[partial, partial, advice()])
+    llm = client.LlamaClient(server.url, "local", timeout=5, retries=0,
+                             cache_dir=None)
+    reply = llm.request_advice(system="s", user="u",
+                               schema=prompt.build_schema(4, 4),
+                               cache_key="", max_tokens=100)
+    budgets = [req["json"]["max_tokens"] for req in server.httpd.requests]
+    check("partial JSON with finish_reason=length is treated as truncation",
+          reply.data["befunde"] == [] and len(server.httpd.requests) == 3,
+          str(budgets))
+    check("truncation doubles max_tokens after the thinking fallback",
+          budgets == [100, 100, 200], str(budgets))
+
+    # A complete object that merely hit the limit is still accepted.
+    server = fake_llm(replies=[{"status": 200, "content": advice(),
+                                "finish_reason": "length"}])
+    llm = client.LlamaClient(server.url, "local", timeout=5, retries=0,
+                             cache_dir=None)
+    reply = llm.request_advice(system="s", user="u",
+                               schema=prompt.build_schema(4, 4),
+                               cache_key="", max_tokens=100)
+    check("a complete object at the limit is accepted",
+          reply.data["befunde"] == [] and len(server.httpd.requests) == 1,
+          str(len(server.httpd.requests)))
+
+    # A deterministic retry after a bad reply must not repeat the same request.
+    server = fake_llm(replies=["not json", advice()])
+    llm = client.LlamaClient(server.url, "local", timeout=5, retries=1,
+                             cache_dir=None)
+    llm.request_advice(system="s", user="u", schema=prompt.build_schema(4, 4),
+                       cache_key="", max_tokens=10)
+    temperatures = [req["json"]["temperature"] for req in server.httpd.requests]
+    check("bad-reply retry raises the temperature",
+          temperatures == [0, client.RETRY_TEMPERATURE], str(temperatures))
+
+    # Every further bad-reply retry gets its own temperature.
+    server = fake_llm(replies=["not json", "still not json", advice()])
+    llm = client.LlamaClient(server.url, "local", timeout=5, retries=2,
+                             cache_dir=None)
+    llm.request_advice(system="s", user="u", schema=prompt.build_schema(4, 4),
+                       cache_key="", max_tokens=10)
+    temperatures = [req["json"]["temperature"] for req in server.httpd.requests]
+    check("each bad-reply retry uses a different temperature",
+          temperatures == [0, client.RETRY_TEMPERATURE,
+                           client.RETRY_TEMPERATURE + client.RETRY_TEMPERATURE_STEP],
+          str(temperatures))
+
+    # A truncated reply without any content is truncation, not a bad reply.
+    server = fake_llm(replies=[{"status": 200, "content": None,
+                                "finish_reason": "length"}, advice()])
+    llm = client.LlamaClient(server.url, "local", timeout=5, retries=0,
+                             cache_dir=None)
+    reply = llm.request_advice(system="s", user="u",
+                               schema=prompt.build_schema(4, 4),
+                               cache_key="", max_tokens=100)
+    check("null content with finish_reason=length falls back to non-thinking",
+          reply.data["befunde"] == [] and len(server.httpd.requests) == 2
+          and "chat_template_kwargs" not in server.httpd.requests[1]["json"],
+          str([sorted(req["json"]) for req in server.httpd.requests]))
+
 
 # ---------------------------------------------------------------------------
 # 5. fix validation
@@ -732,7 +830,7 @@ def test_rule_validation(tmp_path) -> None:
             "(": "Broken",                        # invalid
             "^RegexArtist$": "Clean Regex",       # valid
         },
-        genre={"synth": "Synthwave", "newgenre": "Fresh"},
+        genre={"synth": "Synthwave", "newgenre": "Fresh", "old": ""},
         protected=["K/DA"],
     ))
     validator.add_chunk(2, rules_reply(
@@ -776,6 +874,11 @@ def test_rule_validation(tmp_path) -> None:
           reasons.count("analyze.reject.rule_parse") == 3, str(reasons))
     check("empty key rejected", "analyze.reject.rule_key" in reasons)
     check("unknown section rejected", "analyze.reject.rule_section" in reasons)
+    check("empty genre rule rejected",
+          reasons.count("analyze.reject.rule_empty_genre") == 1
+          and not any(item.section == "genre" and item.key == "old"
+                      for item in result.rules),
+          str([(r.reason, r.item) for r in result.rejected]))
 
     chunks = prompt.build_chunks(data, 8000, "en")
     from sortiton.features.analyze import _build_outputs
@@ -838,8 +941,14 @@ def test_outputs_and_safety(tmp_path, fake_llm, monkeypatch) -> None:
              "neu": "Other"},
         ])])
     outdir = tmp_path / "suggestions"
+    lines = captured(monkeypatch)
     rc = cmd_analyze(args_for(export_dir, outdir, llm_url=server.url))
     check("analysis run succeeds", rc == 0, str(rc))
+    check("external URL warns that the reasoning budget is server-side",
+          any(i18n.t("analyze.warn.reasoning_budget",
+                     budget=client.REASONING_BUDGET_TOKENS) in line
+              for line in lines), str(lines[:6]))
+    monkeypatch.undo()
     names = sorted(item.name for item in outdir.iterdir())
     check("all five files are written", names == sorted([
         "bericht.md", "my_rules.vorschlag.ini", "fixes.vorschlag.csv",
@@ -1186,6 +1295,19 @@ def test_server_start(tmp_path, monkeypatch) -> None:
           and events["waited"] >= 1)
     check("log file is deleted on stop", log_path is not None and not log_path.exists())
 
+    # A custom reasoning budget reaches the server command line.
+    events.clear()
+    events.update({"args": None, "kwargs": {}, "terminated": 0, "waited": 0,
+                   "health": []})
+    health_results[:] = [SimpleNamespace(status=200, close=lambda: None)]
+    server = client.ManagedLlamaServer(gguf, 12288, reasoning_budget=0,
+                                       startup_timeout=2.0, poll_interval=0.001)
+    server.start()
+    args = events["args"]
+    check("custom reasoning budget is passed to llama-server",
+          args[args.index("--reasoning-budget") + 1] == "0", str(args))
+    server.stop()
+
     # Process exits before health -> error includes log tail.
     class DyingProcess(FakeProcess):
         def __init__(self, args, kwargs):
@@ -1243,7 +1365,7 @@ def test_cli_registry_and_tokens() -> None:
 
     names = [option.name for option in FEATURE.options]
     check("all options exist with unique names and flags",
-          len(names) == len(set(names)) == 12, str(names))
+          len(names) == len(set(names)) == 13, str(names))
     flags = [flag for option in FEATURE.options for flag in option.flags]
     check("flags are unique", len(flags) == len(set(flags)), str(flags))
     check("paths have source/output roles",

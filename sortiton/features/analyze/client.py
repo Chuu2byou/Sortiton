@@ -18,13 +18,24 @@ from pathlib import Path
 from ... import external, i18n
 from ...cancel import NO_CANCEL, Cancelled
 from ...fileops import atomic_write_text
-from .prompt import PROMPT_VERSION, build_schema
+from .prompt import PROMPT_VERSION, TRUNCATION_MAX_TOKENS, build_schema
 
 HEALTH_POLL_INTERVAL = 0.2
 HEALTH_TIMEOUT = 60.0
 SERVER_STOP_TIMEOUT = 5.0
 REASONING_BUDGET_TOKENS = 512
 """Maximum reasoning tokens for a managed llama-server (0 would disable it)."""
+
+RETRY_TEMPERATURE = 0.3
+"""Temperature of the first retry after an unparsable reply.
+
+With ``temperature=0`` and ``seed=0`` an identical retry would return the same
+broken text, so the retry nudges the sampler instead. Each further retry adds
+``RETRY_TEMPERATURE_STEP`` so no two attempts are identical.
+"""
+
+RETRY_TEMPERATURE_STEP = 0.1
+"""Temperature increase per additional retry after an unparsable reply."""
 
 
 class LlmError(Exception):
@@ -102,12 +113,16 @@ class LlamaClient:
     seed = 0
 
     def __init__(self, base_url: str, model: str, timeout: int,
-                 retries: int, cache_dir: Path | None) -> None:
+                 retries: int, cache_dir: Path | None,
+                 escalation_cap: int = TRUNCATION_MAX_TOKENS) -> None:
         self.base_url = str(base_url)
         self.model = str(model)
         self.timeout = int(timeout)
         self.retries = max(0, int(retries))
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
+        # Upper bound for the doubled budget after a truncated reply; the CLI
+        # passes prompt.output_token_cap(llm_ctx) so the context still fits.
+        self.escalation_cap = max(1, int(escalation_cap))
 
     def request_advice(self, *, system: str, user: str, schema: dict,
                        cache_key: str, max_tokens: int) -> LlmReply:
@@ -123,10 +138,12 @@ class LlamaClient:
         use_schema = True
         enable_thinking = True
         retry_left = self.retries
+        budget = int(max_tokens)
+        temperature = self.temperature
         while True:
             try:
-                content = self._post(system, user, schema, max_tokens, use_schema,
-                                     enable_thinking)
+                content = self._post(system, user, schema, budget, use_schema,
+                                     enable_thinking, temperature)
                 data = _extract_json(content)
                 break
             except _HttpStatus as error:
@@ -150,9 +167,12 @@ class LlamaClient:
                     # ask again without the thinking request instead of looping.
                     enable_thinking = False
                     continue
-                if retry_left > 0:
-                    retry_left -= 1
+                if budget < self.escalation_cap:
+                    # The reply hit the output limit while writing JSON; a
+                    # second identical request would hit it again.
+                    budget = min(self.escalation_cap, budget * 2)
                     continue
+                # At the cap another identical request cannot help.
                 raise LlmError("analyze.error.json") from error
             except _Timeout as error:
                 if retry_left > 0:
@@ -168,6 +188,11 @@ class LlamaClient:
             except _BadReply as error:
                 if retry_left > 0:
                     retry_left -= 1
+                    # A deterministic retry would repeat the same broken text;
+                    # every attempt gets its own temperature.
+                    attempt = self.retries - retry_left
+                    temperature = (RETRY_TEMPERATURE
+                                   + RETRY_TEMPERATURE_STEP * (attempt - 1))
                     continue
                 raise LlmError("analyze.error.json") from error
 
@@ -192,7 +217,8 @@ class LlamaClient:
         return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
     def _post(self, system: str, user: str, schema: dict, max_tokens: int,
-              use_schema: bool, enable_thinking: bool = True) -> str:
+              use_schema: bool, enable_thinking: bool = True,
+              temperature: float | None = None) -> str:
         """One HTTP request; return the assistant message content."""
         payload: dict = {
             "model": self.model,
@@ -200,7 +226,7 @@ class LlamaClient:
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
-            "temperature": self.temperature,
+            "temperature": self.temperature if temperature is None else temperature,
             "seed": self.seed,
             "max_tokens": int(max_tokens),
         }
@@ -253,10 +279,18 @@ class LlamaClient:
             content = choice["message"]["content"]
         except (ValueError, TypeError, KeyError, IndexError) as error:
             raise _BadReply from error
+        if choice.get("finish_reason") == "length":
+            # The reply hit the output limit. Half-written JSON must not be
+            # treated as a bad reply: a retry needs a bigger budget instead.
+            # A complete object that merely ran into the limit is still used.
+            if not isinstance(content, str):
+                raise _Truncated
+            try:
+                _extract_json(content)
+            except _BadReply:
+                raise _Truncated from None
         if not isinstance(content, str):
             raise _BadReply
-        if not content.strip() and choice.get("finish_reason") == "length":
-            raise _Truncated
         return content
 
     @staticmethod
@@ -291,11 +325,13 @@ class ManagedLlamaServer:
     """A ``llama-server`` child process bound to a free local port."""
 
     def __init__(self, gguf: Path, llm_ctx: int, cancel=NO_CANCEL, *,
+                 reasoning_budget: int = REASONING_BUDGET_TOKENS,
                  startup_timeout: float = HEALTH_TIMEOUT,
                  poll_interval: float = HEALTH_POLL_INTERVAL) -> None:
         self.gguf = Path(gguf)
         self.llm_ctx = int(llm_ctx)
         self.cancel = cancel if cancel is not None else NO_CANCEL
+        self.reasoning_budget = int(reasoning_budget)
         self.startup_timeout = float(startup_timeout)
         self.poll_interval = float(poll_interval)
         self.port: int | None = None
@@ -332,7 +368,7 @@ class ManagedLlamaServer:
                 [external.LLAMA_SERVER.binary, "-m", str(self.gguf),
                  "--host", "127.0.0.1", "--port", str(self.port),
                  "--ctx-size", str(self.llm_ctx),
-                 "--reasoning-budget", str(REASONING_BUDGET_TOKENS)],
+                 "--reasoning-budget", str(self.reasoning_budget)],
                 stdin=subprocess.DEVNULL, stdout=handle,
                 stderr=subprocess.STDOUT)
         except OSError as error:

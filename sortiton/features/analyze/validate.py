@@ -469,6 +469,12 @@ class Validator:
                              {"section": section}, item)
                 return
             key, value = next(iter(parsed.genres.items()))
+            if not value.strip():
+                # An empty genre rule deletes the tag instead of renaming it;
+                # that is never a metadata suggestion.
+                self._reject("rule", chunk, "analyze.reject.rule_empty_genre",
+                             {"rule": key}, item)
+                return
         else:
             if len(parsed.protected) != 1 or parsed.protected[0][1] != "":
                 self._reject("rule", chunk, "analyze.reject.rule_value",

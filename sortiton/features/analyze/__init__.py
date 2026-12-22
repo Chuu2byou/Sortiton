@@ -389,8 +389,9 @@ def cmd_analyze(args: CmdArgs) -> int:
                                    export.active_rules)
     try:
         if gguf_path is not None:
-            server = client.ManagedLlamaServer(gguf_path, int(values.llm_ctx),
-                                               cancel)
+            server = client.ManagedLlamaServer(
+                gguf_path, int(values.llm_ctx), cancel,
+                reasoning_budget=int(values.llm_reasoning_budget))
             server.start()
             server_started = True
             base_url = server.base_url
@@ -403,11 +404,19 @@ def cmd_analyze(args: CmdArgs) -> int:
             base_url = (str(raw_url).strip() if url_explicit
                         else DEFAULT_LLM_URL)
             identity = f"url:{values.llm_model}"
+            if url_explicit:
+                # The reasoning budget is a server flag; an external server
+                # keeps its own setting, so say so instead of pretending.
+                output.message(i18n.t(
+                    "analyze.warn.reasoning_budget",
+                    budget=int(values.llm_reasoning_budget)))
         output.message(i18n.t("analyze.config.llm", model=str(values.llm_model),
                               url=base_url))
         llm = client.LlamaClient(base_url, str(values.llm_model),
                                  int(values.llm_timeout),
-                                 int(values.llm_retries), cache_root)
+                                 int(values.llm_retries), cache_root,
+                                 escalation_cap=prompt.output_token_cap(
+                                     int(values.llm_ctx)))
         total = len(jobs)
         for position, (chunk, schema, user) in enumerate(jobs):
             cancel.check()
@@ -493,6 +502,10 @@ FEATURE = Feature(
                flags=("--llm-model",), section="advanced"),
         Option("llm_ctx", "int", 12288, "cli.analyze.llm_ctx",
                flags=("--llm-ctx",), minimum=2048, maximum=65536,
+               section="advanced"),
+        Option("llm_reasoning_budget", "int", client.REASONING_BUDGET_TOKENS,
+               "cli.analyze.reasoning_budget",
+               flags=("--reasoning-budget",), minimum=0, maximum=8192,
                section="advanced"),
         Option("llm_chunk_chars", "int", 8000, "cli.analyze.chunk_chars",
                flags=("--llm-chunk-chars",), minimum=1000, maximum=32000,

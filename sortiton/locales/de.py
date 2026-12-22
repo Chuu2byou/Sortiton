@@ -1005,6 +1005,9 @@ vocaloid = Vocaloid
     "analyze.cache.hit": "  Chunk {chunk}: aus dem Cache",
     "analyze.chunk.failed": "  Chunk {chunk} fehlgeschlagen: {reason}",
     "analyze.skipped_rows": "  Hinweis: {count} fehlerhafte Zeile(n) übersprungen.",
+    "analyze.warn.reasoning_budget": ("  Hinweis: --reasoning-budget {budget} gilt nur "
+                                      "für den selbst gestarteten Server; der externe "
+                                      "Server nutzt sein eigenes Budget."),
     "analyze.done": ("  Fertig: {chunks} Chunk(s), {failed} fehlgeschlagen -> {outdir}\n"
                      "  Vorschläge: {rules} Regel(n), {fixes} Korrektur(en), "
                      "{findings} Befund(e), {rejected} verworfen, {cache_hits} aus dem Cache "
@@ -1049,6 +1052,8 @@ vocaloid = Vocaloid
     "analyze.reject.rule_conflict_candidate": ("Widerspricht einem früheren Vorschlag "
                                                "aus Chunk {chunk} ({existing})"),
     "analyze.reject.rule_ineffective": "Regel ändert keinen Wert in dieser Bibliothek",
+    "analyze.reject.rule_empty_genre": ("Leere Genre-Regel für {rule} würde das Genre "
+                                        "löschen statt umbenennen"),
     "analyze.prompt.system": (
         "Du prüfst die Metadaten einer privaten Musikbibliothek und machst nur Vorschläge.\n"
         "Erfinde nichts: Jahre, Alben und Künstler müssen aus den Daten stammen. Bei "
@@ -1069,9 +1074,10 @@ vocaloid = Vocaloid
         "neue Schreibweise abbildet (niemals verschachtelt, niemals Schlüssel wie "
         "'old', 'new', 'pattern', 'replacement', 'note' oder 'description'); "
         "'artist_regex' bildet einen regulären Ausdruck auf seinen Ersatz ab; 'genre' "
-        "bildet ein altes Genre (klein geschrieben) auf das neue Genre ab (leerer "
-        "String löscht es); 'protected' ist eine Liste reiner Künstlernamen. Nutze "
-        "leere Objekte oder Listen, wenn es keine Regeln gibt.\n"
+        "bildet ein altes Genre (klein geschrieben) auf das neue Genre ab (niemals "
+        "leer: ein leeres Genre ist ein Befund, keine Regel); 'protected' ist eine "
+        "Liste reiner Künstlernamen. Nutze leere Objekte oder Listen, wenn es "
+        "keine Regeln gibt.\n"
         "Aktive Regeln sind bereits angewendet; sie sind nur Kontext und keine "
         "Vorlage für neue Werte. Übernimm niemals einen Wert aus den aktiven Regeln "
         "auf andere Zeilen.\n"
@@ -1097,7 +1103,8 @@ vocaloid = Vocaloid
         "Berichten ergeben."),
     "analyze.prompt.rows": (
         "Prüfe diese Titel auf inkonsistente Metadaten und schlage Korrekturen oder "
-        "Regeln vor."),
+        "Regeln vor. Die Spalte `gruppe` markiert Gruppengrenzen: Regeln und "
+        "Korrekturen gelten nur innerhalb einer Gruppe."),
     "analyze.prompt.no_rules": "(keine aktiven Regeln)",
     "analyze.prompt.truncated": "\n… (gekürzt)",
     "analyze.output.report.title": "# Auswertungsbericht",
@@ -1147,6 +1154,8 @@ vocaloid = Vocaloid
     "cli.analyze.llm_ctx": ("Kontextgröße für den selbst gestarteten Server und das "
                             "Budget (Standard: 12288)"),
     "cli.analyze.chunk_chars": "maximale Zeichen TSV-Payload pro Chunk (Standard: 8000)",
+    "cli.analyze.reasoning_budget": ("Denk-Tokens für den selbst gestarteten Server "
+                                     "(0 schaltet Denken ab, Standard: 512)"),
     "cli.analyze.timeout": "Sekunden pro HTTP-Request (Standard: 600)",
     "cli.analyze.retries": "Wiederholungen bei Timeout oder kaputtem JSON (0-3, Standard: 1)",
     "cli.analyze.max_chunks": "nur die ersten N Chunks auswerten (0 = alle)",
@@ -1185,6 +1194,7 @@ vocaloid = Vocaloid
     "gui.settings.option.analyze.llm_gguf": "GGUF-Modelldatei",
     "gui.settings.option.analyze.llm_model": "Modellname",
     "gui.settings.option.analyze.llm_ctx": "Kontextgröße",
+    "gui.settings.option.analyze.llm_reasoning_budget": "Denk-Tokens",
     "gui.settings.option.analyze.llm_chunk_chars": "Zeichen pro Chunk",
     "gui.settings.option.analyze.llm_timeout": "Timeout pro Request (Sekunden)",
     "gui.settings.option.analyze.llm_retries": "Wiederholungen",

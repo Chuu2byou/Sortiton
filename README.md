@@ -158,11 +158,14 @@ lokalen Server (`--llm-url` auf `127.0.0.1` oder `--llm-gguf`) verlassen sie
 den Rechner nicht; bei einem externen Server bist du selbst für Datenschutz und
 die richtige `--ctx-size` verantwortlich. `analyze` aktiviert den Denkmodus
 über `chat_template_kwargs: {"enable_thinking": true}` und begrenzt ihn beim
-selbst gestarteten Server mit `--reasoning-budget 512`; bei `--llm-url` sollte
-der Server ebenfalls ein positives `--reasoning-budget` (z. B. 512) erhalten.
+selbst gestarteten Server mit `--reasoning-budget` (Standard: 512 Tokens, `0`
+schaltet Denken ab); bei `--llm-url` gilt weiterhin das Budget des laufenden
+Servers, und `analyze` weist mit einem Hinweis darauf hin. Der Server sollte
+dort ebenfalls ein positives `--reasoning-budget` (z. B. 512) erhalten.
 Reicht das Budget nicht für eine Antwort, fragt `analyze` automatisch ohne
-Denkmodus nach; Server, die `chat_template_kwargs` nicht kennen, werden ohne
-dieses Feld erneut gefragt. Ältere llama.cpp-Builds ohne
+Denkmodus nach und verdoppelt danach das Ausgabebudget (bis 4096 Tokens), statt
+dieselbe Anfrage zu wiederholen; Server, die `chat_template_kwargs` nicht kennen,
+werden ohne dieses Feld erneut gefragt. Ältere llama.cpp-Builds ohne
 `--reasoning-budget` müssen aktualisiert werden. Mit
 `--max-chunks 2`
 lassen sich Testläufe mit wenigen Chunks durchführen; Antworten werden pro

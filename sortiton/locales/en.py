@@ -984,6 +984,9 @@ vocaloid = Vocaloid
     "analyze.cache.hit": "  Chunk {chunk}: from cache",
     "analyze.chunk.failed": "  Chunk {chunk} failed: {reason}",
     "analyze.skipped_rows": "  Note: {count} malformed row(s) skipped.",
+    "analyze.warn.reasoning_budget": ("  Note: --reasoning-budget {budget} only applies "
+                                      "to the managed server; the external server uses "
+                                      "its own budget."),
     "analyze.done": ("  Done: {chunks} chunk(s), {failed} failed -> {outdir}\n"
                      "  Suggestions: {rules} rule(s), {fixes} fix(es), {findings} finding(s), "
                      "{rejected} rejected, {cache_hits} from cache ({files} file(s))"),
@@ -1027,6 +1030,8 @@ vocaloid = Vocaloid
     "analyze.reject.rule_conflict_candidate": ("Conflicts with an earlier suggestion "
                                                "from chunk {chunk} ({existing})"),
     "analyze.reject.rule_ineffective": "Rule changes no value in this library",
+    "analyze.reject.rule_empty_genre": ("Empty genre rule for {rule} would delete the "
+                                        "genre instead of renaming it"),
     "analyze.prompt.system": (
         "You review the metadata of a private music library and only make suggestions.\n"
         "Do not invent facts: years, albums and artists must come from the data. "
@@ -1045,9 +1050,9 @@ vocaloid = Vocaloid
         "that maps each old artist spelling directly as key to the new spelling "
         "(never nested, never keys like 'old', 'new', 'pattern', 'replacement', "
         "'note' or 'description'); 'artist_regex' maps a regular expression to its "
-        "replacement; 'genre' maps an old genre (lowercase) to the new genre (empty "
-        "string deletes it); 'protected' is a list of plain artist names. Use empty "
-        "objects or lists when there are no rules.\n"
+        "replacement; 'genre' maps an old genre (lowercase) to the new genre (never "
+        "empty: an empty genre is a finding, not a rule); 'protected' is a list of "
+        "plain artist names. Use empty objects or lists when there are no rules.\n"
         "Active rules are already applied; they are context only and not a template "
         "for new values. Never copy a value from the active rules onto other rows.\n"
         "Look for differing spellings within the same album or artist, inconsistent "
@@ -1069,7 +1074,9 @@ vocaloid = Vocaloid
         "Assess the library reports. Report general or library-wide findings; only "
         "suggest fixes or rules when they clearly follow from the reports."),
     "analyze.prompt.rows": (
-        "Check these tracks for inconsistent metadata and suggest corrections or rules."),
+        "Check these tracks for inconsistent metadata and suggest corrections or rules. "
+        "The `gruppe` column marks group boundaries: rules and corrections only apply "
+        "within one group."),
     "analyze.prompt.no_rules": "(no active rules)",
     "analyze.prompt.truncated": "\n… (truncated)",
     "analyze.output.report.title": "# Analysis report",
@@ -1118,6 +1125,8 @@ vocaloid = Vocaloid
     "cli.analyze.llm_ctx": ("context size for the managed server and prompt budget "
                             "(default: 12288)"),
     "cli.analyze.chunk_chars": "maximum characters of TSV payload per chunk (default: 8000)",
+    "cli.analyze.reasoning_budget": ("thinking tokens for the managed server "
+                                     "(0 disables thinking, default: 512)"),
     "cli.analyze.timeout": "seconds per HTTP request (default: 600)",
     "cli.analyze.retries": "retries on timeout or invalid JSON (0-3, default: 1)",
     "cli.analyze.max_chunks": "only evaluate the first N chunks (0 = all)",
@@ -1155,6 +1164,7 @@ vocaloid = Vocaloid
     "gui.settings.option.analyze.llm_gguf": "GGUF model file",
     "gui.settings.option.analyze.llm_model": "Model name",
     "gui.settings.option.analyze.llm_ctx": "Context size",
+    "gui.settings.option.analyze.llm_reasoning_budget": "Thinking tokens",
     "gui.settings.option.analyze.llm_chunk_chars": "Characters per chunk",
     "gui.settings.option.analyze.llm_timeout": "Request timeout (seconds)",
     "gui.settings.option.analyze.llm_retries": "Retries",
