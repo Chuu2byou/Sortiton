@@ -33,8 +33,10 @@ FFPROBE = Tool("ffprobe", "ffprobe", hint_key="external.hint.ffprobe")
 FFMPEG = Tool("ffmpeg", "ffmpeg", hint_key="external.hint.ffmpeg")
 FPCALC = Tool("fpcalc", "fpcalc", hint_key="external.hint.fpcalc")
 MUTAGEN = Tool("mutagen", "", module="mutagen", hint_key="external.hint.mutagen")
+LLAMA_SERVER = Tool("llama-server", "llama-server",
+                    hint_key="external.hint.llama_server")
 
-TOOLS: tuple[Tool, ...] = (FFPROBE, FFMPEG, FPCALC, MUTAGEN)
+TOOLS: tuple[Tool, ...] = (FFPROBE, FFMPEG, FPCALC, MUTAGEN, LLAMA_SERVER)
 
 VERSION_FLAGS: tuple[str, ...] = ("--version", "-version")
 VERSION_TIMEOUT = 3.0

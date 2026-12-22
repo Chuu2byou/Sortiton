@@ -990,4 +990,204 @@ vocaloid = Vocaloid
     "gui.dialog.export_missing.title": "Report nicht gefunden",
     "gui.dialog.export_missing.text": "Die Prompt-Datei des letzten Exports fehlt:\n{path}",
     "gui.tooltip.with_key": "{text} ({key})",
+
+    # Analyze-Funktion
+    "analyze.title": "ANALYZE - Vorschläge von einem lokalen LLM (nur lesend)",
+    "analyze.config.source": "  Export     : {path}",
+    "analyze.config.output": "  Ausgabe    : {path}",
+    "analyze.config.llm": "  Modell     : {model}  ({url})",
+    "analyze.server.start": "  Starte llama-server: {model} ({url})",
+    "analyze.server.failed": "  FEHLER: llama-server ließ sich nicht starten: {error}",
+    "analyze.server.timeout": "llama-server meldete sich nicht innerhalb von {timeout}s bereit.",
+    "analyze.server.stopped": "  llama-server beendet.",
+    "analyze.progress": "Chunk {chunk}/{total} · {group}",
+    "analyze.progress.label": "Chunk {chunk}/{total} · {group}",
+    "analyze.cache.hit": "  Chunk {chunk}: aus dem Cache",
+    "analyze.chunk.failed": "  Chunk {chunk} fehlgeschlagen: {reason}",
+    "analyze.skipped_rows": "  Hinweis: {count} fehlerhafte Zeile(n) übersprungen.",
+    "analyze.done": ("  Fertig: {chunks} Chunk(s), {failed} fehlgeschlagen -> {outdir}\n"
+                     "  Vorschläge: {rules} Regel(n), {fixes} Korrektur(en), "
+                     "{findings} Befund(e), {rejected} verworfen, {cache_hits} aus dem Cache "
+                     "({files} Datei(en))"),
+    "analyze.error.export": "  FEHLER: Export {path} lässt sich nicht lesen: {error}",
+    "analyze.error.no_tsv": "  FEHLER: {path} enthält keine tracks_part*.tsv.",
+    "analyze.error.columns": ("  FEHLER: {path} hat einen unerwarteten Kopf "
+                              "(erwartet: {expected}; gefunden: {found})."),
+    "analyze.error.export_dir": "  FEHLER: Export-Ordner nicht gefunden: {path}",
+    "analyze.error.conflict_url_gguf": ("  FEHLER: --llm-url und --llm-gguf lassen sich "
+                                        "nicht zusammen verwenden."),
+    "analyze.error.output_not_empty": "  FEHLER: Ausgabeordner {path} ist nicht leer.",
+    "analyze.error.output_inside_export": ("  FEHLER: Ausgabeordner {path} darf nicht im "
+                                           "Export-Ordner liegen."),
+    "analyze.error.output_path": "  FEHLER: Ungültiger Ausgabeordner: {path}",
+    "analyze.error.budget": ("  FEHLER: Der Prompt passt nicht zu --llm-ctx {ctx}. "
+                             "--llm-ctx erhöhen oder --llm-chunk-chars verringern."),
+    "analyze.error.gguf": "  FEHLER: GGUF-Datei nicht gefunden: {path}",
+    "analyze.error.number": "  FEHLER: {option} muss eine endliche ganze Zahl sein.",
+    "analyze.error.minimum": "  FEHLER: {option} muss mindestens {minimum} sein.",
+    "analyze.error.maximum": "  FEHLER: {option} darf höchstens {maximum} sein.",
+    "analyze.error.options": "  FEHLER: ungültige Optionen.",
+    "analyze.error.http": "  FEHLER: Der LLM-Server antwortete mit HTTP {status}.",
+    "analyze.error.timeout": "  FEHLER: Der LLM-Server antwortete nicht innerhalb von {timeout}s.",
+    "analyze.error.json": "  FEHLER: Der LLM-Server lieferte kein gültiges JSON.",
+    "analyze.error.schema": "  FEHLER: Die LLM-Antwort passt nicht zum Schema.",
+    "analyze.error.write": "  FEHLER: Schreiben in {path} nicht möglich: {error}",
+    "analyze.reject.schema": "Antwort passt nicht zum Schema ({detail})",
+    "analyze.reject.field": "Unbekanntes Feld: {field}",
+    "analyze.reject.path": "Pfad kommt im Export nicht vor: {path}",
+    "analyze.reject.value": "Ungültiger Wert für {field}: {value}",
+    "analyze.reject.alt": "Alter Wert passt nicht zur TSV-Zelle: {cell}",
+    "analyze.reject.noop": "Alter und neuer Wert sind gleich",
+    "analyze.reject.fix_conflict": ("Widersprüchliche Korrekturen für dieselbe Datei "
+                                    "und dasselbe Feld ({others})"),
+    "analyze.reject.rule_section": "Unbekannter Regelabschnitt: {section}",
+    "analyze.reject.rule_key": "Ungültiger oder leerer Regelschlüssel in Abschnitt {section}",
+    "analyze.reject.rule_value": "Ungültiger Regelwert in Abschnitt {section}",
+    "analyze.reject.rule_parse": "Regel ist ungültig: {warning}",
+    "analyze.reject.rule_conflict_active": ("Widerspricht aktiver Regel in {section} "
+                                            "({existing_key} = {existing})"),
+    "analyze.reject.rule_conflict_candidate": ("Widerspricht einem früheren Vorschlag "
+                                               "aus Chunk {chunk} ({existing})"),
+    "analyze.reject.rule_ineffective": "Regel ändert keinen Wert in dieser Bibliothek",
+    "analyze.prompt.system": (
+        "Du prüfst die Metadaten einer privaten Musikbibliothek und machst nur Vorschläge.\n"
+        "Erfinde nichts: Jahre, Alben und Künstler müssen aus den Daten stammen. Bei "
+        "Unsicherheit formuliere einen Befund statt einer Korrektur oder Regel.\n"
+        "Übernimm path, alt und alle Zellwerte zeichengenau aus der TSV, inklusive "
+        "' | ' in mehrwertigen Feldern und Schrägstrich-Schreibweisen wie '1/3' bei "
+        "track/disc.\n"
+        "Groß-/Kleinschreibung ist oft Absicht (stilisierte oder VTuber-Namen); schlage "
+        "nur echte Inkonsistenzen vor.\n"
+        "Schlage keine Regeln für Namen vor, die in diesem Chunk oder dieser Bibliothek "
+        "nicht vorkommen, und wiederhole keine Regel aus den aktiven Regeln.\n"
+        "Antworte mit einem JSON-Objekt mit genau drei Schlüsseln: 'befunde' (Liste), "
+        "'regeln' (Objekt) und 'korrekturen' (Liste).\n"
+        "Jeder Befund hat kategorie, pfad, feld, beobachtung und vorschlag. Jede "
+        "Korrektur hat path, feld, alt und neu mit exakt den Werten aus der TSV.\n"
+        "Das Objekt 'regeln' hat genau vier Abschnitte: 'artist' ist ein flaches "
+        "JSON-Objekt, das jede alte Künstlerschreibweise direkt als Schlüssel auf die "
+        "neue Schreibweise abbildet (niemals verschachtelt, niemals Schlüssel wie "
+        "'old', 'new', 'pattern', 'replacement', 'note' oder 'description'); "
+        "'artist_regex' bildet einen regulären Ausdruck auf seinen Ersatz ab; 'genre' "
+        "bildet ein altes Genre (klein geschrieben) auf das neue Genre ab (leerer "
+        "String löscht es); 'protected' ist eine Liste reiner Künstlernamen. Nutze "
+        "leere Objekte oder Listen, wenn es keine Regeln gibt.\n"
+        "Aktive Regeln sind bereits angewendet; sie sind nur Kontext und keine "
+        "Vorlage für neue Werte. Übernimm niemals einen Wert aus den aktiven Regeln "
+        "auf andere Zeilen.\n"
+        "Achte auf abweichende Schreibweisen innerhalb desselben Albums oder "
+        "Künstlers, uneinheitliche Genre-Trennzeichen (' | ') und doppelte Titel.\n"
+        "Prüfe alle Zeilen des Chunks zusammen: schlage nicht für eine Zeile A -> B "
+        "und für eine andere Zeile desselben Feldes B -> A vor; wähle eine einheitliche "
+        "Richtung oder formuliere einen Befund.\n"
+        "Schlage für eine Datei und ein Feld nichts Widersprüchliches vor und niemals "
+        "einen neuen Wert, der dem alten entspricht.\n"
+        "Melde als Befund nur konkrete Probleme oder Vorschläge; schreibe keine "
+        "Befunde, dass alles in Ordnung sei.\n"
+        "Halte die Antwort kompakt und vollständig: kürze niemals das JSON. Schreibe "
+        "Freitextfelder in der Sprache der Aufgabe; JSON-Schlüssel bleiben wie "
+        "vorgegeben. Gib ausschließlich ein einzelnes vollständiges JSON-Objekt nach "
+        "dem Schema aus, keinen Text davor oder danach (nur JSON)."),
+    "analyze.prompt.user": ("## Aktive Regeln (nicht wiederholen)\n```ini\n{active_rules}\n```\n"
+                            "## Aufgabe\n{kind_hint}\n"
+                            "## Daten (TSV; Spalten: {columns})\n{data}"),
+    "analyze.prompt.overview": (
+        "Werte die Bibliotheksberichte aus. Melde allgemeine oder bibliotheksweite "
+        "Befunde; schlage Korrekturen oder Regeln nur vor, wenn sie sich klar aus den "
+        "Berichten ergeben."),
+    "analyze.prompt.rows": (
+        "Prüfe diese Titel auf inkonsistente Metadaten und schlage Korrekturen oder "
+        "Regeln vor."),
+    "analyze.prompt.no_rules": "(keine aktiven Regeln)",
+    "analyze.prompt.truncated": "\n… (gekürzt)",
+    "analyze.output.report.title": "# Auswertungsbericht",
+    "analyze.output.report.meta": ("- Export: `{export}`\n- Modell: `{model}`\n"
+                                   "- Chunks: {chunks} ({failed} fehlgeschlagen)"),
+    "analyze.output.report.note_alt": ("Hinweis: `alt` kann veraltet sein, wenn Dateien "
+                                       "seit dem Export geändert wurden; `fixes` prüft "
+                                       "das beim Anwenden erneut."),
+    "analyze.output.report.overview_heading": "## Überblick (Chunk {chunk})",
+    "analyze.output.report.no_findings": "_Keine Befunde._",
+    "analyze.output.report.chunk_heading": "## Chunk {chunk}: {label}",
+    "analyze.output.report.other_heading": "## Weitere Befunde",
+    "analyze.output.report.warnings_heading": "## Warnungen zu breiten Regeln",
+    "analyze.output.report.warning": ("- `[{section}]` `{rule}`{value} ändert mehrere Werte, "
+                                      "z. B. {examples}"),
+    "analyze.output.report.failed_heading": "## Fehlgeschlagene Chunks",
+    "analyze.output.report.failed": "- Chunk {chunk}: {reason}",
+    "analyze.output.finding": "- **{category}** {path}{field}: {observation} → {suggestion}",
+    "analyze.output.finding_field": " ({field})",
+    "analyze.output.ini_comment": ("# Vorschläge aus sortiton analyze - vor dem Übernehmen "
+                                   "in my_rules.ini prüfen"),
+    "analyze.output.verworfen.title": "# Verworfene Vorschläge",
+    "analyze.output.verworfen.none": "Es wurden keine Vorschläge verworfen.",
+    "analyze.output.verworfen.entry": ("- **{kind}** (Chunk {chunk}, {source}): {summary} — "
+                                       "{reason}"),
+    "analyze.output.verworfen.fix_summary": "`{path}` {field}: '{old}' → '{new}'",
+    "analyze.output.verworfen.rule_summary": "[{section}] {rule} = {value}",
+    "analyze.output.verworfen.protected_summary": "[protected] {rule}",
+    "analyze.output.verworfen.finding_summary": "{path} {field}: {observation}",
+    "analyze.output.verworfen.generic_summary": "(ungültiger Eintrag)",
+    "analyze.output.verworfen.failed_heading": "## Fehlgeschlagene Chunks",
+    "analyze.output.kind.fix": "Korrektur",
+    "analyze.output.kind.rule": "Regel",
+    "analyze.output.kind.finding": "Befund",
+    "analyze.output.kind.chunk": "Antwort",
+    "analyze.output.source.model": "Modell",
+    "analyze.output.source.rule": "Regel",
+    "cli.analyze.help": ("Export-Ordner mit einem lokalen LLM auswerten und Vorschläge "
+                         "schreiben (nur lesend)"),
+    "cli.analyze.export_dir": "Export-Ordner von 'sortiton export'",
+    "cli.analyze.output": ("Ausgabeordner für Vorschläge (Standard: freier Ordner neben "
+                           "dem Export)"),
+    "cli.analyze.llm_url": ("Basis-URL eines laufenden llama-server "
+                            "(Standard: http://127.0.0.1:8080/v1)"),
+    "cli.analyze.llm_gguf": "GGUF-Modelldatei; startet llama-server automatisch",
+    "cli.analyze.llm_model": "Modellname im Request (Standard: local)",
+    "cli.analyze.llm_ctx": ("Kontextgröße für den selbst gestarteten Server und das "
+                            "Budget (Standard: 12288)"),
+    "cli.analyze.chunk_chars": "maximale Zeichen TSV-Payload pro Chunk (Standard: 8000)",
+    "cli.analyze.timeout": "Sekunden pro HTTP-Request (Standard: 600)",
+    "cli.analyze.retries": "Wiederholungen bei Timeout oder kaputtem JSON (0-3, Standard: 1)",
+    "cli.analyze.max_chunks": "nur die ersten N Chunks auswerten (0 = alle)",
+    "cli.analyze.no_cache": "Cache nicht lesen und nicht schreiben",
+    "cli.analyze.report_lang": "Sprache für Bericht und Prompts (Standard: Oberflächensprache)",
+    "external.hint.llama_server": ("  llama-server fehlt - bitte llama.cpp installieren "
+                                   "(Paket llama.cpp oder Release-Binary), um --llm-gguf "
+                                   "zu nutzen."),
+    "gui.hint.analyze": ("Nur lesend: schickt die Export-Berichte an ein lokales LLM und "
+                         "schreibt vorgeschlagene Regeln, Korrekturen und einen Bericht. "
+                         "Nichts wird automatisch angewendet."),
+    "gui.job.analyze": "Export mit LLM auswerten",
+    "gui.tool.analyze": "Analyse",
+    "gui.tool.analyze.run": "Analyse starten",
+    "gui.result.analyze.rules": "Regelvorschläge",
+    "gui.result.analyze.fixes": "Korrekturvorschläge",
+    "gui.result.analyze.findings": "Befunde",
+    "gui.result.analyze.rejected": "Verworfen",
+    "gui.result.analyze.cache": "Aus dem Cache",
+    "gui.result.analyze.chunks": "Chunks",
+    "gui.result.analyze.failed": "Fehlgeschlagene Chunks",
+    "gui.tools.label.analyze.export_dir": "Export-Ordner",
+    "gui.tools.label.analyze.output": "Ausgabeordner",
+    "gui.tools.label.analyze.report_lang": "Sprache des Berichts",
+    "gui.tools.label.analyze.llm_url": "Server-URL",
+    "gui.tools.label.analyze.llm_gguf": "GGUF-Datei",
+    "gui.tools.label.analyze.llm_model": "Modellname",
+    "gui.tools.label.analyze.llm_ctx": "Kontextgröße",
+    "gui.tools.label.analyze.llm_chunk_chars": "Zeichen pro Chunk",
+    "gui.tools.label.analyze.llm_timeout": "Timeout (Sekunden)",
+    "gui.tools.label.analyze.llm_retries": "Wiederholungen",
+    "gui.tools.label.analyze.max_chunks": "Maximale Chunks",
+    "gui.tools.label.analyze.no_cache": "Cache ignorieren",
+    "gui.settings.option.analyze.report_lang": "Sprache des Berichts",
+    "gui.settings.option.analyze.llm_url": "Server-URL",
+    "gui.settings.option.analyze.llm_gguf": "GGUF-Modelldatei",
+    "gui.settings.option.analyze.llm_model": "Modellname",
+    "gui.settings.option.analyze.llm_ctx": "Kontextgröße",
+    "gui.settings.option.analyze.llm_chunk_chars": "Zeichen pro Chunk",
+    "gui.settings.option.analyze.llm_timeout": "Timeout pro Request (Sekunden)",
+    "gui.settings.option.analyze.llm_retries": "Wiederholungen",
+    "gui.settings.option.analyze.max_chunks": "Chunk-Limit",
+    "gui.settings.option.analyze.no_cache": "Cache abschalten",
 }

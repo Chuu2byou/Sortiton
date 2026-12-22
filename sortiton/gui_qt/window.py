@@ -1129,6 +1129,26 @@ class MainWindow(QMainWindow):
             if values.get("duplicate_groups"):
                 rows.append((colours["YELLOW"], "⚠", values.get("duplicate_groups", 0),
                              i18n.t("gui.result.duplicates")))
+        elif kind == "analyze":
+            colours = palette.colours(self._theme)
+            rows = [
+                (colours["GREEN"], "✓", values.get("rules", 0),
+                 i18n.t("gui.result.analyze.rules")),
+                (colours["GREEN"], "✓", values.get("fixes", 0),
+                 i18n.t("gui.result.analyze.fixes")),
+                (colours["TEXT_MUTED"], "•", values.get("findings", 0),
+                 i18n.t("gui.result.analyze.findings")),
+                (colours["YELLOW"], "⚠", values.get("rejected", 0),
+                 i18n.t("gui.result.analyze.rejected")),
+            ]
+            if values.get("failed"):
+                rows.append((colours["RED"], "✕", values.get("failed", 0),
+                             i18n.t("gui.result.analyze.failed")))
+            if values.get("cache_hits"):
+                rows.append((colours["TEXT_MUTED"], "•", values.get("cache_hits", 0),
+                             i18n.t("gui.result.analyze.cache")))
+            rows.append((colours["TEXT_MUTED"], "•", values.get("chunks", 0),
+                         i18n.t("gui.result.analyze.chunks")))
         else:
             colours = palette.colours(self._theme)
             changed_key = ("gui.result.changed" if values.get("applied")

@@ -53,6 +53,7 @@ Without `--apply` every command is a preview.
 | `dedupe` | Find or move duplicates |
 | `fixes` | Apply CSV corrections |
 | `export` | Reports for an LLM |
+| `analyze` | Evaluate an export folder with a local LLM |
 | `rules` | Check or create `my_rules.ini` |
 | `restore` | Undo a run |
 
@@ -131,6 +132,41 @@ version, so a file rewritten within the same second is noticed and an older
 cache is recomputed instead of trusted. In a duplicate report the percentage of
 a group measures the weakest confirmed link in that group - not the similarity
 of every pair inside it.
+
+## Lokale Auswertung mit llama.cpp
+
+`sortiton analyze` liest einen vorhandenen Export-Ordner (nur lesend), schickt
+die Berichte und TSV-Chunks an ein lokales Modell hinter `llama-server` und
+schreibt Vorschläge: `bericht.md`, `my_rules.vorschlag.ini`,
+`fixes.vorschlag.csv`, `verworfen.md` und `vorschlaege.json`. Musikdateien und
+`my_rules.ini` werden dabei nie verändert; Vorschläge werden nie automatisch
+angewendet. Regeln übernimmst du von Hand, Fixes prüfst du zuerst als Vorschau.
+
+```bash
+sortiton export ~/Musik -o /tmp/export --fingerprint
+llama-server -m modell.gguf --port 8080 --ctx-size 12288 --reasoning-budget 512 &
+sortiton analyze /tmp/export -o /tmp/vorschlaege \
+    --llm-url http://127.0.0.1:8080/v1
+sortiton fixes /tmp/vorschlaege/fixes.vorschlag.csv --root ~/Musik  # Vorschau
+# Regeln aus /tmp/vorschlaege/my_rules.vorschlag.ini in my_rules.ini übernehmen
+```
+
+Alternativ startet `--llm-gguf modell.gguf` den `llama-server` selbst auf
+einem freien Port und beendet ihn am Ende; `--llm-url` und `--llm-gguf` lassen
+sich nicht kombinieren. Die Daten gehen nur an die angegebene URL. Mit einem
+lokalen Server (`--llm-url` auf `127.0.0.1` oder `--llm-gguf`) verlassen sie
+den Rechner nicht; bei einem externen Server bist du selbst für Datenschutz und
+die richtige `--ctx-size` verantwortlich. `analyze` aktiviert den Denkmodus
+über `chat_template_kwargs: {"enable_thinking": true}` und begrenzt ihn beim
+selbst gestarteten Server mit `--reasoning-budget 512`; bei `--llm-url` sollte
+der Server ebenfalls ein positives `--reasoning-budget` (z. B. 512) erhalten.
+Reicht das Budget nicht für eine Antwort, fragt `analyze` automatisch ohne
+Denkmodus nach; Server, die `chat_template_kwargs` nicht kennen, werden ohne
+dieses Feld erneut gefragt. Ältere llama.cpp-Builds ohne
+`--reasoning-budget` müssen aktualisiert werden. Mit
+`--max-chunks 2`
+lassen sich Testläufe mit wenigen Chunks durchführen; Antworten werden pro
+Chunk unter `cache_dir/llm` zwischengespeichert (`--no-cache` schaltet das ab).
 
 ## Duplicates
 

@@ -969,4 +969,195 @@ vocaloid = Vocaloid
     "gui.dialog.export_missing.title": "Report not found",
     "gui.dialog.export_missing.text": "The prompt file of the last export is missing:\n{path}",
     "gui.tooltip.with_key": "{text} ({key})",
+
+    # Analyze feature
+    "analyze.title": "ANALYZE - suggestions from a local LLM (read only)",
+    "analyze.config.source": "  Export     : {path}",
+    "analyze.config.output": "  Output     : {path}",
+    "analyze.config.llm": "  Model      : {model}  ({url})",
+    "analyze.server.start": "  Starting llama-server: {model} ({url})",
+    "analyze.server.failed": "  ERROR: llama-server failed to start: {error}",
+    "analyze.server.timeout": "llama-server did not report healthy within {timeout}s.",
+    "analyze.server.stopped": "  llama-server stopped.",
+    "analyze.progress": "chunk {chunk}/{total} · {group}",
+    "analyze.progress.label": "chunk {chunk}/{total} · {group}",
+    "analyze.cache.hit": "  Chunk {chunk}: from cache",
+    "analyze.chunk.failed": "  Chunk {chunk} failed: {reason}",
+    "analyze.skipped_rows": "  Note: {count} malformed row(s) skipped.",
+    "analyze.done": ("  Done: {chunks} chunk(s), {failed} failed -> {outdir}\n"
+                     "  Suggestions: {rules} rule(s), {fixes} fix(es), {findings} finding(s), "
+                     "{rejected} rejected, {cache_hits} from cache ({files} file(s))"),
+    "analyze.error.export": "  ERROR: Export {path} cannot be read: {error}",
+    "analyze.error.no_tsv": "  ERROR: {path} contains no tracks_part*.tsv.",
+    "analyze.error.columns": ("  ERROR: {path} has an unexpected header "
+                              "(expected: {expected}; found: {found})."),
+    "analyze.error.export_dir": "  ERROR: Export folder not found: {path}",
+    "analyze.error.conflict_url_gguf": ("  ERROR: --llm-url and --llm-gguf "
+                                        "cannot be used together."),
+    "analyze.error.output_not_empty": "  ERROR: Output folder {path} is not empty.",
+    "analyze.error.output_inside_export": ("  ERROR: Output folder {path} must not be "
+                                           "inside the export folder."),
+    "analyze.error.output_path": "  ERROR: Invalid output folder: {path}",
+    "analyze.error.budget": ("  ERROR: Prompt does not fit --llm-ctx {ctx}. "
+                             "Increase --llm-ctx or lower --llm-chunk-chars."),
+    "analyze.error.gguf": "  ERROR: GGUF file not found: {path}",
+    "analyze.error.number": "  ERROR: {option} must be a finite whole number.",
+    "analyze.error.minimum": "  ERROR: {option} must be at least {minimum}.",
+    "analyze.error.maximum": "  ERROR: {option} must be at most {maximum}.",
+    "analyze.error.options": "  ERROR: invalid options.",
+    "analyze.error.http": "  ERROR: The LLM server answered with HTTP {status}.",
+    "analyze.error.timeout": "  ERROR: The LLM server did not answer within {timeout}s.",
+    "analyze.error.json": "  ERROR: The LLM server did not return valid JSON.",
+    "analyze.error.schema": "  ERROR: The LLM reply does not match the schema.",
+    "analyze.error.write": "  ERROR: Cannot write to {path}: {error}",
+    "analyze.reject.schema": "Reply does not match the schema ({detail})",
+    "analyze.reject.field": "Unknown field: {field}",
+    "analyze.reject.path": "Path is not in the export: {path}",
+    "analyze.reject.value": "Invalid value for {field}: {value}",
+    "analyze.reject.alt": "Old value does not match the TSV cell: {cell}",
+    "analyze.reject.noop": "Old and new value are identical",
+    "analyze.reject.fix_conflict": ("Conflicting fixes for the same file and field "
+                                    "({others})"),
+    "analyze.reject.rule_section": "Unknown rule section: {section}",
+    "analyze.reject.rule_key": "Invalid or empty rule key in section {section}",
+    "analyze.reject.rule_value": "Invalid rule value in section {section}",
+    "analyze.reject.rule_parse": "Rule is not valid: {warning}",
+    "analyze.reject.rule_conflict_active": ("Conflicts with active rule in {section} "
+                                            "({existing_key} = {existing})"),
+    "analyze.reject.rule_conflict_candidate": ("Conflicts with an earlier suggestion "
+                                               "from chunk {chunk} ({existing})"),
+    "analyze.reject.rule_ineffective": "Rule changes no value in this library",
+    "analyze.prompt.system": (
+        "You review the metadata of a private music library and only make suggestions.\n"
+        "Do not invent facts: years, albums and artists must come from the data. "
+        "When unsure, write a finding instead of a fix or a rule.\n"
+        "Copy path, alt and every cell value exactly from the TSV, including ' | ' "
+        "in multi-value fields and slash forms like '1/3' in track/disc.\n"
+        "Capitalization is often intentional (stylized or VTuber names); suggest only "
+        "real inconsistencies.\n"
+        "Do not propose rules for names that do not occur in this chunk or library, "
+        "and do not repeat rules already listed under active rules.\n"
+        "Reply with one JSON object with exactly three keys: 'befunde' (list), "
+        "'regeln' (object) and 'korrekturen' (list).\n"
+        "Each finding has kategorie, pfad, feld, beobachtung and vorschlag. Each fix "
+        "has path, feld, alt and neu with exactly the values from the TSV.\n"
+        "The 'regeln' object has exactly four sections: 'artist' is a flat JSON object "
+        "that maps each old artist spelling directly as key to the new spelling "
+        "(never nested, never keys like 'old', 'new', 'pattern', 'replacement', "
+        "'note' or 'description'); 'artist_regex' maps a regular expression to its "
+        "replacement; 'genre' maps an old genre (lowercase) to the new genre (empty "
+        "string deletes it); 'protected' is a list of plain artist names. Use empty "
+        "objects or lists when there are no rules.\n"
+        "Active rules are already applied; they are context only and not a template "
+        "for new values. Never copy a value from the active rules onto other rows.\n"
+        "Look for differing spellings within the same album or artist, inconsistent "
+        "genre separators (' | ') and duplicate titles.\n"
+        "Check every row of the chunk together: do not suggest A -> B for one row and "
+        "B -> A for another row of the same field; pick one consistent direction or "
+        "report a finding.\n"
+        "Do not propose contradictory changes for one file and field, and never "
+        "propose a new value equal to the old one.\n"
+        "Report only concrete problems or suggestions as findings; do not add findings "
+        "saying that everything is fine.\n"
+        "Keep the reply compact and complete: never truncate JSON. Write free-text "
+        "fields in the task language; keep JSON keys as specified. Output only a "
+        "single complete JSON object matching the schema, no prose."),
+    "analyze.prompt.user": ("## Active rules (do not repeat)\n```ini\n{active_rules}\n```\n"
+                            "## Task\n{kind_hint}\n"
+                            "## Data (TSV; columns: {columns})\n{data}"),
+    "analyze.prompt.overview": (
+        "Assess the library reports. Report general or library-wide findings; only "
+        "suggest fixes or rules when they clearly follow from the reports."),
+    "analyze.prompt.rows": (
+        "Check these tracks for inconsistent metadata and suggest corrections or rules."),
+    "analyze.prompt.no_rules": "(no active rules)",
+    "analyze.prompt.truncated": "\n… (truncated)",
+    "analyze.output.report.title": "# Analysis report",
+    "analyze.output.report.meta": ("- Export: `{export}`\n- Model: `{model}`\n"
+                                   "- Chunks: {chunks} ({failed} failed)"),
+    "analyze.output.report.note_alt": ("Note: `alt` values may be outdated if files changed "
+                                       "after the export; `fixes` checks them again before "
+                                       "applying."),
+    "analyze.output.report.overview_heading": "## Overview (chunk {chunk})",
+    "analyze.output.report.no_findings": "_No findings._",
+    "analyze.output.report.chunk_heading": "## Chunk {chunk}: {label}",
+    "analyze.output.report.other_heading": "## Other findings",
+    "analyze.output.report.warnings_heading": "## Warnings for broad rules",
+    "analyze.output.report.warning": ("- `[{section}]` `{rule}`{value} changes several "
+                                      "values, e.g. {examples}"),
+    "analyze.output.report.failed_heading": "## Failed chunks",
+    "analyze.output.report.failed": "- Chunk {chunk}: {reason}",
+    "analyze.output.finding": "- **{category}** {path}{field}: {observation} → {suggestion}",
+    "analyze.output.finding_field": " ({field})",
+    "analyze.output.ini_comment": ("# Suggestions from sortiton analyze - review before "
+                                   "copying into my_rules.ini"),
+    "analyze.output.verworfen.title": "# Rejected suggestions",
+    "analyze.output.verworfen.none": "No suggestions were rejected.",
+    "analyze.output.verworfen.entry": "- **{kind}** (chunk {chunk}, {source}): {summary} — {reason}",
+    "analyze.output.verworfen.fix_summary": "`{path}` {field}: '{old}' → '{new}'",
+    "analyze.output.verworfen.rule_summary": "[{section}] {rule} = {value}",
+    "analyze.output.verworfen.protected_summary": "[protected] {rule}",
+    "analyze.output.verworfen.finding_summary": "{path} {field}: {observation}",
+    "analyze.output.verworfen.generic_summary": "(invalid entry)",
+    "analyze.output.verworfen.failed_heading": "## Failed chunks",
+    "analyze.output.kind.fix": "Fix",
+    "analyze.output.kind.rule": "Rule",
+    "analyze.output.kind.finding": "Finding",
+    "analyze.output.kind.chunk": "Reply",
+    "analyze.output.source.model": "model",
+    "analyze.output.source.rule": "rule",
+    "cli.analyze.help": ("Evaluate an export folder with a local LLM and write "
+                         "suggestions (read only)"),
+    "cli.analyze.export_dir": "export folder from 'sortiton export'",
+    "cli.analyze.output": ("output folder for suggestions (default: a free folder next "
+                           "to the export)"),
+    "cli.analyze.llm_url": ("base URL of a running llama-server "
+                            "(default: http://127.0.0.1:8080/v1)"),
+    "cli.analyze.llm_gguf": "GGUF model file; starts llama-server automatically",
+    "cli.analyze.llm_model": "model name in the request (default: local)",
+    "cli.analyze.llm_ctx": ("context size for the managed server and prompt budget "
+                            "(default: 12288)"),
+    "cli.analyze.chunk_chars": "maximum characters of TSV payload per chunk (default: 8000)",
+    "cli.analyze.timeout": "seconds per HTTP request (default: 600)",
+    "cli.analyze.retries": "retries on timeout or invalid JSON (0-3, default: 1)",
+    "cli.analyze.max_chunks": "only evaluate the first N chunks (0 = all)",
+    "cli.analyze.no_cache": "do not read or write the LLM cache",
+    "cli.analyze.report_lang": "language for report and prompts (default: interface language)",
+    "external.hint.llama_server": ("  llama-server missing - install llama.cpp (package "
+                                   "llama.cpp or a release binary) to use --llm-gguf."),
+    "gui.hint.analyze": ("Read only: sends the export reports to a local LLM and writes "
+                         "suggested rules, fixes and a report. Nothing is applied "
+                         "automatically."),
+    "gui.job.analyze": "Evaluate export with LLM",
+    "gui.tool.analyze": "Analyze",
+    "gui.tool.analyze.run": "Start analysis",
+    "gui.result.analyze.rules": "Rule suggestions",
+    "gui.result.analyze.fixes": "Fix suggestions",
+    "gui.result.analyze.findings": "Findings",
+    "gui.result.analyze.rejected": "Rejected",
+    "gui.result.analyze.cache": "From cache",
+    "gui.result.analyze.chunks": "Chunks",
+    "gui.result.analyze.failed": "Failed chunks",
+    "gui.tools.label.analyze.export_dir": "Export folder",
+    "gui.tools.label.analyze.output": "Output folder",
+    "gui.tools.label.analyze.report_lang": "Report language",
+    "gui.tools.label.analyze.llm_url": "Server URL",
+    "gui.tools.label.analyze.llm_gguf": "GGUF file",
+    "gui.tools.label.analyze.llm_model": "Model name",
+    "gui.tools.label.analyze.llm_ctx": "Context size",
+    "gui.tools.label.analyze.llm_chunk_chars": "Characters per chunk",
+    "gui.tools.label.analyze.llm_timeout": "Timeout (seconds)",
+    "gui.tools.label.analyze.llm_retries": "Retries",
+    "gui.tools.label.analyze.max_chunks": "Maximum chunks",
+    "gui.tools.label.analyze.no_cache": "Ignore cache",
+    "gui.settings.option.analyze.report_lang": "Report language",
+    "gui.settings.option.analyze.llm_url": "Server URL",
+    "gui.settings.option.analyze.llm_gguf": "GGUF model file",
+    "gui.settings.option.analyze.llm_model": "Model name",
+    "gui.settings.option.analyze.llm_ctx": "Context size",
+    "gui.settings.option.analyze.llm_chunk_chars": "Characters per chunk",
+    "gui.settings.option.analyze.llm_timeout": "Request timeout (seconds)",
+    "gui.settings.option.analyze.llm_retries": "Retries",
+    "gui.settings.option.analyze.max_chunks": "Chunk limit",
+    "gui.settings.option.analyze.no_cache": "Disable cache",
 }
