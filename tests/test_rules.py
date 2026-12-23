@@ -167,3 +167,47 @@ def test_section_alias_table_covers_every_group() -> None:
             assert rules.SECTION_NAMES[alias] == group
     assert rules.SECTION_NAMES["künstler"] == "artist"
     assert rules.SECTION_NAMES["geschützt"] == "protected"
+
+
+def test_self_matching_artist_rule_converges() -> None:
+    """A rule whose replacement matches its own key must not grow the value.
+
+    ``FAKE TYPE = FAKE TYPE.`` matched the head of ``FAKE TYPE..``, replaced it
+    and left the dot behind, so every run appended another dot.  Such a rule is
+    a whole-value rule: it appends its suffix once and collapses repeats.
+    """
+    parsed, _warnings = rules.parse_custom_rules(
+        "[Artist]\nFAKE TYPE = FAKE TYPE.\n"
+        "[Artist]\nt.A.T.u = t.A.T.u.\n")
+
+    for value in ("FAKE TYPE", "FAKE TYPE.", "FAKE TYPE..", "FAKE TYPE..."):
+        first = rules.clean_artist(value, parsed)
+        second = rules.clean_artist(first, parsed)
+        check(f"{value!r} becomes the plain form",
+              first == "FAKE TYPE.", first)
+        check(f"{value!r} is stable on a second run",
+              second == first, second)
+    for value in ("t.A.T.u", "t.A.T.u..", "t.A.T.u...."):
+        check(f"{value!r} collapses its dots",
+              rules.clean_artist(value, parsed) == "t.A.T.u.", value)
+
+    check("the suffix does not leak into the next artist",
+          rules.clean_artist("FAKE TYPE | Guest", parsed) == "FAKE TYPE. | Guest",
+          rules.clean_artist("FAKE TYPE | Guest", parsed))
+    check("a longer name is not cut",
+          rules.clean_artist("FAKE TYPEX", parsed) == "FAKE TYPEX",
+          rules.clean_artist("FAKE TYPEX", parsed))
+    check("the repeated form in a real value is repaired",
+          rules.clean_artist("FAKE TYPE.. | P丸様。", parsed) == "FAKE TYPE. | P丸様。",
+          rules.clean_artist("FAKE TYPE.. | P丸様。", parsed))
+
+
+def test_substring_artist_rule_stays_documented_behaviour() -> None:
+    """``[Artist]`` replaces anywhere; only ``[Artist Regex]`` is anchored."""
+    parsed, _warnings = rules.parse_custom_rules("[Artist]\nRock = Stone\n")
+    check("substring replacement still reaches a longer name",
+          rules.clean_artist("Rockstar", parsed) == "Stonestar",
+          rules.clean_artist("Rockstar", parsed))
+    check("the plain name is replaced",
+          rules.clean_artist("Rock", parsed) == "Stone",
+          rules.clean_artist("Rock", parsed))

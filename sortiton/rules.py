@@ -286,6 +286,45 @@ def _artist_key_pattern(key: str) -> re.Pattern:
                       re.IGNORECASE)
 
 
+def _sub_artist_rule(pattern: re.Pattern, replacement: str, value: str) -> str:
+    """Apply one ``[Artist]`` rule without letting the value grow forever.
+
+    Substring replacement is intended and documented in the prompt: ``Rock =
+    Stone`` turns ``Rockstar`` into ``Stonestar``; use ``[Artist Regex]`` when
+    only the whole name may match.  One shape defeats that: a replacement that
+    still matches its own key, such as ``FAKE TYPE = FAKE TYPE.``.  The pattern
+    matches the head of ``FAKE TYPE..``, replaces it and leaves the trailing dot
+    behind, so every run appends another dot.
+
+    Such a rule has no fixed point as a substring rule, because every result
+    still matches and grows again.  The part that the rule appends is therefore
+    treated as repetition: ``FAKE TYPE`` becomes ``FAKE TYPE.``, the already
+    damaged ``FAKE TYPE..`` collapses back to ``FAKE TYPE.``, and further runs
+    change nothing.
+    """
+    match = pattern.search(replacement)
+    if match is None:
+        return pattern.sub(lambda _inner: replacement, value)
+    appended = replacement[match.end():]
+    if not appended:
+        return pattern.sub(lambda _inner: replacement, value, count=1)
+    text = value
+    if text.casefold().startswith(replacement.casefold()):
+        rest = text[len(replacement):]
+        repeat = set(appended)
+        while rest and rest[0] in repeat:
+            rest = rest[1:]
+        if rest == "" or rest[0] in " \t;|/":
+            return replacement + rest
+        return value
+    head = pattern.match(text)
+    if head is not None and head.end() > 0:
+        rest = text[head.end():]
+        if rest == "" or rest[0] in " \t;|/":
+            return replacement + rest
+    return value
+
+
 def _artist_key_form(key: str) -> str:
     """Comparison form of an artist/protected key, independent of the separator."""
     parts = [part.strip() for part in re.split(r"[|;]", key) if part.strip()]
@@ -513,7 +552,7 @@ def clean_artist(value: str, custom: CustomRules | None = None) -> str:
         new = new.replace("\u30FB", "; ")
 
     for pattern, replacement in custom.artists:
-        new = pattern.sub(lambda _m, e=replacement: e, new)
+        new = _sub_artist_rule(pattern, replacement, new)
     if len(new) <= MAX_CUSTOM_REGEX_INPUT:
         for pattern, replacement in custom.regex:
             new = pattern.sub(replacement, new)
