@@ -67,6 +67,7 @@ class TrackInfo:
     bits: int = 0
     has_cover: bool = False
     error: str = ""
+    tag_backend: str = ""
 
     def joined(self, tag_field: str, sep: str) -> str:
         """The values of one tag field joined by ``sep`` ("" when empty)."""
@@ -109,6 +110,7 @@ def _mutagen_info(path: Path) -> TrackInfo | None:
             return None
 
         info = TrackInfo()
+        info.tag_backend = "mutagen"
         _stream_info(info, handle)
         info.has_cover = _mutagen_cover(handle)
         tags = getattr(handle, "tags", None)
@@ -267,9 +269,26 @@ def _num(value, *, cast=float, default=0):
         return default
 
 
+def _unique_values(values: list[str]) -> list[str]:
+    """Strip and drop duplicate values while keeping the original order."""
+    seen: set[str] = set()
+    unique: list[str] = []
+    for value in values:
+        text = str(value).strip()
+        if not text:
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(text)
+    return unique
+
+
 def _ffprobe_info(path: Path) -> TrackInfo:
     """Fallback: read tags and streams with ffprobe."""
     info = TrackInfo()
+    info.tag_backend = "ffprobe"
     try:
         result = subprocess.run(
             ["ffprobe", "-v", "quiet", "-print_format", "json",
@@ -296,10 +315,17 @@ def _ffprobe_info(path: Path) -> TrackInfo:
                 raw[lowered] = _texts(value)
 
     def pick(*keys: str) -> list[str]:
-        found: list[str] = []
+        """Values of the first key that has any; aliases never merge.
+
+        ffprobe emits the same ID3/Vorbis value under several keys (for
+        example ``artist`` and ``ARTISTS``). Merging every alias duplicated
+        artists and turned every track into a multi-artist candidate.
+        """
         for key in keys:
-            found.extend(raw.get(key, []))
-        return found
+            unique = _unique_values(raw.get(key, []))
+            if unique:
+                return unique
+        return []
 
     info.artist = pick("artist", "artists", "performer")
     info.album_artist = pick("album_artist", "albumartist", "album artist")

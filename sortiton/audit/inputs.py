@@ -132,10 +132,48 @@ def load_tsv_dir(directory: Path, report: dict | None = None) -> list[dict]:
     return chunks
 
 
+def summarize_tag_backends(records: list[dict]) -> dict:
+    """Report which tag reader actually read the library records.
+
+    ``mutagen`` is preferred; a missing mutagen silently switched every file
+    to the ffprobe fallback and wrong candidate counts were the result. The
+    summary therefore names the backend and carries a loud warning.
+    """
+    from .. import tags as tags_module
+
+    counts = {"mutagen": 0, "ffprobe": 0}
+    for record in records:
+        backend = record.get("tag_backend")
+        if backend in counts:
+            counts[backend] += 1
+    mutagen_available = bool(getattr(tags_module, "MUTAGEN_AVAILABLE", True))
+    if counts["mutagen"] > 0:
+        backend = "mutagen"
+    elif counts["ffprobe"] > 0:
+        backend = "ffprobe"
+    else:
+        backend = "mutagen" if mutagen_available else "ffprobe"
+    warning = None
+    if not mutagen_available:
+        warning = (
+            "mutagen ist nicht verfügbar — Tag-Reader-Fallback auf ffprobe aktiv. "
+            "Andere Tag-Werte möglich; bitte mit einer Umgebung mit mutagen erneut prüfen."
+        )
+    return {
+        "tag_backend": backend,
+        "tag_backends_used": counts,
+        "tag_backend_warning": warning,
+        "mutagen_available": mutagen_available,
+    }
+
+
 def load_library(directory: Path, report: dict | None = None) -> list[dict]:
     from .. import config
     from ..features.export.reader import scan
-    records = scan(directory, max(1, min(4, config.READ_WORKERS)))
+    records = scan(directory, max(1, min(4, config.READ_WORKERS)),
+                   include_backend=True)
+    if report is not None:
+        report.update(summarize_tag_backends(records))
     rows = []
     for rec in records:
         rows.append({

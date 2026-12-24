@@ -29,6 +29,19 @@ def cmd_audit(args) -> int:
         print(f"FS-sanitisiert ignoriert: {summary['fs_sanitized_ignored']}; "
               f"Karten-Cap unterdrückt: {summary['suppressed_cards']}; "
               f"Juror-Aufrufe: {summary['juror_calls']}")
+        if summary.get("tag_backend"):
+            print(f"Tag-Reader-Backend: {summary['tag_backend']}"
+                  + (f" {summary.get('tag_backends_used')}"
+                     if summary.get("tag_backends_used") else ""))
+        warning = summary.get("tag_backend_warning")
+        if warning:
+            import sys
+            print(f"WARNUNG: {warning}", file=sys.stderr)
+        usage = summary.get("juror_usage") or {}
+        if usage.get("calls_with_usage"):
+            print(f"Juror-Tokens: prompt={usage.get('prompt_tokens', 0)}, "
+                  f"completion={usage.get('completion_tokens', 0)}, "
+                  f"total={usage.get('total_tokens', 0)}")
         if summary.get("injections", {}).get("total"):
             print(f"Injektionen: {summary['injections']['found']}/{summary['injections']['total']} gefunden")
         print(f"Outputs: {args.out}/review_queue.jsonl, auto_suggest.jsonl, allowlisted.jsonl, "

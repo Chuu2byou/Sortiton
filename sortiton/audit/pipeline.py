@@ -31,6 +31,7 @@ def run_pipeline(source: str | Path, out_dir: str | Path, input_format: str = "a
     if input_format == "tsv-jsonl":
         input_format = "auto"
     input_report = {"input_chunks": 0, "skipped_chunk_reasons": Counter()}
+    juror_url = juror_url or rules.get("juror", {}).get("endpoint") or rules.get("juror", {}).get("base_url")
     chunks = load_input(source, input_format=input_format, split=split, report=input_report)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -43,6 +44,8 @@ def run_pipeline(source: str | Path, out_dir: str | Path, input_format: str = "a
     max_cards = int(rules.get("unicode", {}).get("max_cards_per_char_per_run", 20))
     char_counts: Counter = Counter()
     juror_calls = 0
+    juror_usage: Counter = Counter()
+    juror_usage_calls = 0
     all_candidates = []
     per_chunk = []
     injection_report = []
@@ -92,6 +95,12 @@ def run_pipeline(source: str | Path, out_dir: str | Path, input_format: str = "a
                 juror_result = juror_decide(cand, item0["card_text"], rules, juror_url,
                                             transport=juror_transport)
                 juror_calls += 1
+                usage = juror_result.get("usage") if isinstance(juror_result, dict) else None
+                if isinstance(usage, dict):
+                    juror_usage_calls += 1
+                    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                        if isinstance(usage.get(key), (int, float)):
+                            juror_usage[key] += int(usage[key])
                 route = finalize_with_juror(route, cand, juror_result)
             item = make_review_item(cand, route["zone"], route["p_fix"],
                                     route["force_review"], juror_result, rules)
@@ -157,6 +166,12 @@ def run_pipeline(source: str | Path, out_dir: str | Path, input_format: str = "a
         "fs_sanitized_ignored": len(ignored_items),
         "suppressed_cards": suppressed_cards,
         "juror_calls": juror_calls,
+        "juror_usage": {
+            "prompt_tokens": int(juror_usage.get("prompt_tokens", 0)),
+            "completion_tokens": int(juror_usage.get("completion_tokens", 0)),
+            "total_tokens": int(juror_usage.get("total_tokens", 0)),
+            "calls_with_usage": juror_usage_calls,
+        },
         "injections": {
             "total": len(injection_report),
             "found": sum(1 for item in injection_report if item["found"]),
@@ -166,6 +181,11 @@ def run_pipeline(source: str | Path, out_dir: str | Path, input_format: str = "a
         "per_chunk": per_chunk,
         "rules_meta": rules.get("meta", {}),
     }
+    if "tag_backend" in input_report:
+        summary["tag_backend"] = input_report["tag_backend"]
+        summary["tag_backends_used"] = dict(input_report.get("tag_backends_used", {}))
+        summary["tag_backend_warning"] = input_report.get("tag_backend_warning")
+        summary["mutagen_available"] = input_report.get("mutagen_available")
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
                                       encoding="utf-8")
     return {

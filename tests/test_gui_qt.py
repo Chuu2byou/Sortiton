@@ -470,6 +470,9 @@ def test_every_page_has_a_signature(qt_app, window, tmp_path) -> None:
             window._show_page("tools")
             window._tools_page.set_feature("dedupe")
             qt_app.processEvents()
+        elif page_key == "audit":
+            window._show_page("audit")
+            qt_app.processEvents()
         else:
             widgets = window._pages[page_key]
             widgets["source"].setText(str(source))

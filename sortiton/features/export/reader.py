@@ -66,7 +66,7 @@ def read_extra(path):
     return extra
 
 
-def read_file(root, path):
+def read_file(root, path, *, include_backend: bool = False):
     """Read one file into a record (tags joined with :data:`SEP`)."""
     rel = path.relative_to(root).as_posix()
     rec = {"path": rel, "ext": path.suffix.lower().lstrip("."), "size": 0, "error": ""}
@@ -81,12 +81,14 @@ def read_file(root, path):
     rec.update({"codec": info.codec, "dur": info.duration or 0, "kbps": info.bitrate_kbps,
                 "sr": info.sample_rate, "ch": info.channels, "bits": info.bits,
                 "cover": info.has_cover, "extra": {}})
+    if include_backend:
+        rec["tag_backend"] = info.tag_backend
     for field in CORE:
         rec[field] = info.joined(_INFO_FIELD[field], SEP)
     return rec
 
 
-def scan(root, workers, cancel=None):
+def scan(root, workers, cancel=None, *, include_backend: bool = False):
     """Walk ``root`` and read every audio file; report progress per file."""
     cancel = cancel or NO_CANCEL
     cancel.check()
@@ -98,6 +100,8 @@ def scan(root, workers, cancel=None):
     index_of = {path: index for index, path in enumerate(files)}
 
     def read_indexed(path):
+        if include_backend:
+            return read_file(root, path, include_backend=True)
         return read_file(root, path)
 
     pool = ThreadPoolExecutor(max_workers=workers)

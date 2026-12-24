@@ -173,7 +173,7 @@ def finalize_with_juror(route: dict, candidate: dict, juror_result: dict | None)
         if route.get("zone") == "auto_suggest" and juror_result.get("decision") == "uncertain":
             route["zone"] = "review"
             route["force_review"] = True
-    if juror_result.get("decision") in ("uncertain", "keep"):
+    if juror_result.get("decision") in ("uncertain", "keep", "review"):
         route = dict(route)
         if route.get("zone") != "allowlisted":
             route["zone"] = "review"

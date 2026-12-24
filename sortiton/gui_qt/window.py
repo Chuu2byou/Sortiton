@@ -40,6 +40,7 @@ from ..plan_rows import PlanRows
 from ..rename_plan import plan_state as _plan_state
 from ..tasks import cmd_all, cmd_rename, cmd_restore, cmd_sort, cmd_tags
 from . import icons, theme
+from .audit_review import AuditReviewPage
 from .dialogs import RestoreDialog, SettingsDialog
 from .fields import PathEdit, link_label
 from .preview_table import PreviewTable
@@ -51,7 +52,7 @@ from .widgets import SegmentedControl, StatusDot
 _COMMANDS = {"tags": cmd_tags, "rename": cmd_rename, "sort": cmd_sort, "all": cmd_all}
 
 #: Every navigation tab, in the order the header shows them.
-TAB_KEYS = tuple(page.key for page in CORE_PAGES) + ("tools",)
+TAB_KEYS = tuple(page.key for page in CORE_PAGES) + ("audit", "tools")
 
 #: Set to keep the window from reading or writing its own state (tests).
 STATE_VARIABLE = "SORTITON_NO_WINDOW_STATE"
@@ -514,6 +515,16 @@ class MainWindow(QMainWindow):
             self._scroll_layout.addWidget(widget)
             widget.setVisible(False)
             self._holders[page.key] = widget
+        audit_holder = QWidget()
+        audit_holder.setObjectName("Card")
+        audit_layout = QVBoxLayout(audit_holder)
+        audit_layout.setContentsMargins(0, 0, 0, 0)
+        audit_layout.setSpacing(0)
+        self._audit_page = AuditReviewPage(audit_holder)
+        audit_layout.addWidget(self._audit_page)
+        audit_holder.setVisible(False)
+        self._scroll_layout.addWidget(audit_holder)
+        self._holders["audit"] = audit_holder
         self._holders["tools"] = self._build_tools_page()
         self._show_page(self._current_page())
 
@@ -678,6 +689,8 @@ class MainWindow(QMainWindow):
         page_key = self._current_page()
         if not page_key:
             return
+        if page_key == "audit":
+            return
         if page_key == "tools":
             self._build_tools_actions()
             return
@@ -747,6 +760,7 @@ class MainWindow(QMainWindow):
             self._switching = False
         for key, holder in self._holders.items():
             holder.setVisible(key == page_key)
+        self._preview_card.setVisible(page_key != "audit")
         self._build_actions()
         self._scroll.verticalScrollBar().setValue(0)
         self._render_preview(page_key)
@@ -992,6 +1006,9 @@ class MainWindow(QMainWindow):
             return preview.signature("tools", {"form": form}, rules_id)
         if page_key == "restore":
             return preview.signature("restore", {"journal": self._job_source})
+        if page_key == "audit":
+            return preview.signature(
+                "audit", {"queue": self._audit_page.signature()}, rules_id)
         page = core_page(page_key)
         if page is None:
             return (page_key,)
@@ -1027,6 +1044,8 @@ class MainWindow(QMainWindow):
         return self._pages.get(page_key) or {}
 
     def _render_preview(self, page_key: str) -> None:
+        if page_key == "audit":
+            return
         if page_key == "tools" and not self._tools_writes():
             # A read-only tool has no plan: explain that instead of a table.
             self._preview_summary.setText(i18n.t("gui.job." + self._tools_key()))
@@ -1764,6 +1783,7 @@ class MainWindow(QMainWindow):
         self._theme = scheme if scheme is not None else palette.resolve_theme()
         theme.apply(self._app(), self._theme)
         self._preview_table.set_theme(self._theme)
+        self._audit_page.set_theme(self._theme)
         self._apply_button_icons()
         self._refresh_preview_states()
         if self._last_result_kind:
@@ -1801,6 +1821,7 @@ class MainWindow(QMainWindow):
         for index, key in enumerate(TAB_KEYS):
             self.tabs.setItemText(index, i18n.t("gui.tab." + key))
         self._tools_page.retranslate()
+        self._audit_page.retranslate()
         self._preview_heading.setText(i18n.t("gui.section.preview"))
         self._result_title.setText(i18n.t("gui.section.result"))
         self._recent_title.setText(i18n.t("gui.label.last_entries"))

@@ -3,18 +3,48 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import urllib.error
 import urllib.request
 
 
-def _urllib_transport(url: str, payload: dict, timeout: float) -> dict:
+def request_headers(cfg: dict) -> dict:
+    """HTTP headers for the juror; an API key only comes from the env var.
+
+    The value is never returned by the caller's result, never written to
+    JSONL/summary and never part of an error message.
+    """
+    headers = {"Content-Type": "application/json"}
+    env_name = str(cfg.get("api_key_env") or "").strip()
+    if env_name:
+        token = os.environ.get(env_name)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _urllib_transport(url: str, payload: dict, timeout: float,
+                      headers: dict | None = None) -> dict:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json"}, method="POST",
+        url, data=data, headers=headers or {"Content-Type": "application/json"},
+        method="POST",
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
+
+
+def _usage_from_response(response: dict) -> dict | None:
+    usage = response.get("usage") if isinstance(response, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    found = {}
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            found[key] = int(value)
+    return found or None
 
 
 def _extract_json(text: str) -> dict:
@@ -43,28 +73,53 @@ def parse_juror_response(response: dict) -> dict:
     content = message.get("content", "") if isinstance(message, dict) else ""
     data = _extract_json(content)
     decision = str(data.get("decision", "")).lower()
-    if decision not in ("fix", "keep", "uncertain"):
+    if decision not in ("fix", "keep", "uncertain", "review"):
         raise ValueError(f"ungültige Juror-Entscheidung: {decision!r}")
-    p_fix = data.get("p_fix", data.get("confidence"))
-    if not isinstance(p_fix, (int, float)) or not 0.0 <= float(p_fix) <= 1.0:
-        raise ValueError("Juror p_fix fehlt oder liegt außerhalb 0..1")
+    p_fix = None
+    for raw_p_fix in (data.get("p_fix"), data.get("confidence")):
+        if (isinstance(raw_p_fix, (int, float))
+                and not isinstance(raw_p_fix, bool)
+                and 0.0 <= float(raw_p_fix) <= 1.0):
+            p_fix = float(raw_p_fix)
+            break
+    # Logprobs and a numeric probability are optional: APIs that do not
+    # support prefill/logprobs still answer with decision/preferred.
+    logprobs = choice.get("logprobs") if isinstance(choice, dict) else None
+    preferred = data.get("preferred")
     result = {
         "decision": decision,
-        "p_fix": float(p_fix),
+        "preferred": str(preferred) if preferred is not None else "",
+        "p_fix": p_fix,
+        "probability_source": "logprobs" if logprobs is not None else "none",
         "reason": str(data.get("reason", "")),
         "raw": data,
     }
-    logprobs = choice.get("logprobs") if isinstance(choice, dict) else None
     if logprobs is not None:
         result["logprobs"] = logprobs
+    usage = _usage_from_response(response)
+    if usage:
+        result["usage"] = usage
     return result
 
 
-def juror_decide(candidate: dict, card_text: str, rules: dict, juror_url: str,
-                 transport=None) -> dict:
+def _juror_error(exc: Exception) -> dict:
+    message = f"{type(exc).__name__}: {exc}"
+    return {
+        "decision": "uncertain",
+        "p_fix": 0.5,
+        "probability_source": "none",
+        "reason": f"Juror-Fehler (fail-safe review_keep): {message}",
+        "error": message,
+    }
+
+
+def juror_decide(candidate: dict, card_text: str, rules: dict,
+                 juror_url: str | None = None, transport=None) -> dict:
     cfg = rules.get("juror", {})
-    if not juror_url:
-        return {"decision": "skipped", "p_fix": 0.5, "reason": "kein Juror konfiguriert"}
+    endpoint = juror_url or cfg.get("endpoint") or cfg.get("base_url") or ""
+    if not endpoint:
+        return {"decision": "skipped", "p_fix": 0.5,
+                "probability_source": "none", "reason": "kein Juror konfiguriert"}
     system = (
         "Du bist ein strenger Musik-Metadaten-Juror. Bewerte nur den Kandidaten. "
         "Gib ausschließlich JSON zurück: "
@@ -85,18 +140,45 @@ def juror_decide(candidate: dict, card_text: str, rules: dict, juror_url: str,
     if cfg.get("use_forced_prefix_logprobs", True):
         payload["logprobs"] = True
         payload["top_logprobs"] = 5
-    if cfg.get("enable_thinking", False) is False:
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
-    if cfg.get("reasoning", False) is False:
-        payload["reasoning_effort"] = "none"
+    if cfg.get("send_reasoning_params", True):
+        if cfg.get("enable_thinking", False) is False:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        if cfg.get("reasoning", False) is False:
+            payload["reasoning_effort"] = "none"
     timeout = float(cfg.get("timeout_s", 15))
-    try:
-        response = (transport or _urllib_transport)(juror_url, payload, timeout)
-        return parse_juror_response(response)
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
-        return {
-            "decision": "uncertain",
-            "p_fix": 0.5,
-            "reason": f"Juror-Fehler (fail-safe review_keep): {type(exc).__name__}: {exc}",
-            "error": f"{type(exc).__name__}: {exc}",
-        }
+    headers = request_headers(cfg)
+    max_retries = max(0, int(cfg.get("max_retries", 0) or 0))
+
+    def send(body: dict) -> dict:
+        if transport is not None:
+            return transport(endpoint, body, timeout)
+        return _urllib_transport(endpoint, body, timeout, headers=headers)
+
+    attempt = 0
+    logprobs_fallback = False
+    current = payload
+    while True:
+        try:
+            return parse_juror_response(send(current))
+        except urllib.error.HTTPError as exc:
+            # A strict API may reject logprobs/forced-prefix options; retry
+            # once without them instead of treating the card as failed.
+            try:
+                if exc.code == 400 and current.get("logprobs") and not logprobs_fallback:
+                    logprobs_fallback = True
+                    current = {key: value for key, value in current.items()
+                               if key not in ("logprobs", "top_logprobs")}
+                    continue
+                if exc.code >= 500 and attempt < max_retries:
+                    attempt += 1
+                    continue
+                return _juror_error(exc)
+            finally:
+                exc.close()
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt < max_retries:
+                attempt += 1
+                continue
+            return _juror_error(exc)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _juror_error(exc)

@@ -69,9 +69,15 @@ _DEFAULT_RULES: dict[str, Any] = {
     },
     "juror": {
         "enabled": False,
+        "endpoint": "",
+        "base_url": "",
+        "model": "juror",
+        "api_key_env": "SORTITON_AUDIT_API_KEY",
         "timeout_s": 15,
+        "max_retries": 0,
         "reasoning": False,
         "enable_thinking": False,
+        "send_reasoning_params": True,
         "temperature": 0.0,
         "top_k": 1,
         "max_tokens": 128,
@@ -159,6 +165,19 @@ def _validate_rules(rules: dict[str, Any]) -> None:
         raise ValueError("Regeldatei: routing.cover_group_review_alt_share_above muss zwischen 0 und 1 liegen")
     if not isinstance(rules["unicode"].get("max_cards_per_char_per_run"), int) or rules["unicode"]["max_cards_per_char_per_run"] < 0:
         raise ValueError("Regeldatei: unicode.max_cards_per_char_per_run muss >= 0 sein")
+    juror = rules["juror"]
+    for key in ("endpoint", "base_url", "model", "api_key_env"):
+        if not isinstance(juror.get(key), str):
+            raise ValueError(f"Regeldatei: juror.{key} muss Text sein")
+    timeout = juror.get("timeout_s")
+    if not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ValueError("Regeldatei: juror.timeout_s muss > 0 sein")
+    retries = juror.get("max_retries")
+    if not isinstance(retries, int) or retries < 0:
+        raise ValueError("Regeldatei: juror.max_retries muss >= 0 sein")
+    for key in ("use_forced_prefix_logprobs", "send_reasoning_params"):
+        if not isinstance(juror.get(key), bool):
+            raise ValueError(f"Regeldatei: juror.{key} muss bool sein")
 
 
 def _validate_allowlist(allow: dict[str, Any]) -> None:

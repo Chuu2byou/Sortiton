@@ -39,6 +39,66 @@ getrennter Vorschlag `allowlist.proposed.toml` geschrieben; die aktive
 Allowlist bleibt unverändert. `calibrate` meldet bei `< 30` Einträgen
 `insufficient_data: true`.
 
+## Tag-Reader-Backend (Library-Läufe)
+
+`--input-format library` liest Tags über `mutagen`; fehlt `mutagen`, fällt der
+Reader auf `ffprobe` zurück. `summary.json` hält das tatsächlich genutzte
+Backend fest:
+
+```json
+"tag_backend": "mutagen",
+"tag_backends_used": {"mutagen": 1973, "ffprobe": 0},
+"tag_backend_warning": null,
+"mutagen_available": true
+```
+
+Fehlt `mutagen` und wird `ffprobe` genutzt, setzt die Pipeline
+`tag_backend: "ffprobe"` und eine deutliche `tag_backend_warning`; die CLI gibt
+diese Warnung auf `stderr` aus. Der frühere stille Fallback verdoppelte Artists
+(`artist` und `ARTISTS` wurden konkateniert) und blähte die Kandidatenmenge
+auf; der ffprobe-Reader dedupliziert Werte jetzt pro Feld und nutzt nur den
+ersten vorhandenen Alias-Key, ohne legitime Mehrfachwerte zu verlieren.
+
+`--juror-url`/`[juror].endpoint` sind optional. `[juror]` enthält `endpoint`,
+`base_url`, `model`, `api_key_env` (der Key kommt nur aus dieser
+Umgebungsvariable, z. B. `SORTITON_AUDIT_API_KEY`, und landet in keiner Datei
+oder Antwort), `timeout_s`, `max_retries`, `send_reasoning_params` sowie
+`use_forced_prefix_logprobs`. Ohne Logprobs (deaktiviert oder HTTP 400 der API)
+erfolgt ein sauberer Fallback auf `decision`/`preferred`/`confidence` mit
+`p_fix: null` und `probability_source: "none"`; OpenAI-kompatible `usage`-Zahlen
+stehen im Juror-Snapshot und aggregiert in `summary.json` unter `juror_usage`.
+
+## GUI: Audit Review
+
+`sortiton-gui` bzw. `python3 sortiton_qt.py` öffnet zusätzlich den Tab
+**Audit Review**; die bestehenden Tabs und Workflows bleiben unverändert.
+
+- **Queue öffnen:** `review_queue.jsonl` wählen; `feedback.jsonl`,
+  `allowlist.proposed.toml` und `auto_suggest.jsonl` werden im selben Ordner
+  abgeleitet (die ersten beiden Pfade sind editierbar).
+- **Resume:** vorhandene `feedback.jsonl` wird gelesen; je `candidate_id`
+  zählt die neueste Entscheidung. Die Datei bleibt append-only.
+- **Filter/Sortierung:** Status, Regel (mit Anzahl), Feld, Juror-`decision`
+  (`fix`/`keep`/`uncertain`/`review`/`ohne Juror`), Unicode-Codepoint, Suche
+  über `alt`/`ref`/`paths`/`reason`; Sortierung Queue, `p_fix` ab-/aufsteigend
+  oder „unsicherste zuerst“ (`|p_fix - 0.5|`).
+- **Detailkarte:** sichtbarer Vergleich `alt → ref` mit Leerzeichen und
+  Unicode-Codepoints inkl. `unicodedata.name`, `fuzzy_ratio`, Belege,
+  Beispielpfade, Juror-Box und editierbares `chosen_value` (z. B.
+  `FAKE TYPE.`) plus Notiz.
+- **Aktionen/Tasten:** `[A]` Fix akzeptieren (`accept_fix`), `[K]` Behalten
+  (`reject_keep`), `[W]` Behalten + Allowlist-Vorschlag (`allowlist_add` mit
+  Scope `artist`/`value`/`codepoint`/`pair`), `[S]` Später (`defer_review`),
+  `[Z]` Rückgängig (append-only), `[↑]`/`[↓]` Navigation. Danach springt die
+  Ansicht zum nächsten offenen Eintrag.
+- **Kalibrierung:** nutzt dieselbe `calibrate`-Logik wie die CLI und zeigt
+  `accept_fix`/`reject_keep` je Regel und `p_fix`-Bucket samt `< 30`-Hinweis.
+- **Auto-Vorschläge:** zweiter Umschalter zeigt `auto_suggest.jsonl` nur lesend.
+- **Schreibgrenzen:** nur explizit gewählte `feedback.jsonl` und
+  `allowlist.proposed.toml` werden geschrieben; Audiodateien, Tags und die
+  aktive Allowlist bleiben unberührt. Der Allowlist-Writer verweigert
+  `allowlist.toml`/`audit_allowlist.default.toml` als Ziel.
+
 ## Konfiguration
 
 - `config/audit_rules.default.toml`: Schwellwerte, Regeln, Kampagnen-Cap.

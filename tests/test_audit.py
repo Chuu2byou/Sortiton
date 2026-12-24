@@ -13,6 +13,9 @@ import pathlib
 import shutil
 import tempfile
 import unittest
+import unittest.mock as mock
+import urllib.error
+import wave
 
 if "SORTITON_LOG_DIR" not in os.environ:
     _TMP = pathlib.Path(tempfile.mkdtemp(prefix="sortiton-audit-tests-"))
@@ -25,7 +28,7 @@ if "SORTITON_LOG_DIR" not in os.environ:
 
 from sortiton.audit.config import load_allowlist, load_rules
 from sortiton.audit.inputs import detect_format
-from sortiton.audit.juror import juror_decide, parse_juror_response
+from sortiton.audit.juror import juror_decide, parse_juror_response, request_headers
 from sortiton.audit.models import (
     append_jsonl,
     make_feedback,
@@ -485,6 +488,204 @@ class ReviewTests(unittest.TestCase):
         ]
         candidates, _ignored = analyze_chunk(rows, self.rules)
         self.assertFalse([c for c in candidates if c["field"] == "albumartist"])
+
+
+class FfprobeFallbackTests(unittest.TestCase):
+    def _ffprobe_with(self, payload):
+        from sortiton import tags
+
+        fake = mock.Mock(stdout=json.dumps(payload))
+        with mock.patch.object(tags.subprocess, "run", return_value=fake), \
+                mock.patch.object(tags.shutil, "which", return_value="/usr/bin/ffprobe"):
+            return tags._ffprobe_info(pathlib.Path("track.mp3"))
+
+    def test_ffprobe_alias_tags_do_not_duplicate_artist(self):
+        info = self._ffprobe_with({
+            "format": {"tags": {"artist": "96Neko", "ARTISTS": "96Neko",
+                                "album_artist": "96Neko", "title": "Song"}},
+            "streams": [{"codec_type": "audio",
+                         "tags": {"artist": "96Neko", "ARTISTS": "96Neko"}}],
+        })
+        self.assertEqual(info.artist, ["96Neko"])
+        self.assertEqual(info.album_artist, ["96Neko"])
+        self.assertEqual(info.tag_backend, "ffprobe")
+
+    def test_ffprobe_keeps_legit_multi_artist_values(self):
+        info = self._ffprobe_with({
+            "format": {"tags": {"artist": ["A", "B", "A"]}},
+            "streams": [],
+        })
+        self.assertEqual(info.artist, ["A", "B"])
+
+    def test_library_summary_records_backend_and_warns_on_fallback(self):
+        from sortiton import tags
+
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        try:
+            library = tmp / "library"
+            library.mkdir()
+            record = {
+                "path": "A/Album/1 - T.flac", "artist": "A", "albumartist": "A",
+                "album": "Album", "title": "T", "track": "1", "disc": "1",
+                "year": "2020", "genre": "Pop", "dur": 100, "kbps": 320,
+                "codec": "flac", "cover": False, "tag_backend": "ffprobe",
+            }
+            with mock.patch("sortiton.features.export.reader.scan",
+                            return_value=[record]), \
+                    mock.patch.object(tags, "MUTAGEN_AVAILABLE", False):
+                out = tmp / "ffprobe"
+                run_pipeline(library, out, input_format="library")
+            summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["tag_backend"], "ffprobe")
+            self.assertEqual(summary["tag_backends_used"], {"mutagen": 0, "ffprobe": 1})
+            self.assertTrue(summary["tag_backend_warning"])
+
+            record = dict(record, tag_backend="mutagen")
+            with mock.patch("sortiton.features.export.reader.scan",
+                            return_value=[record]), \
+                    mock.patch.object(tags, "MUTAGEN_AVAILABLE", True):
+                out = tmp / "mutagen"
+                run_pipeline(library, out, input_format="library")
+            summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["tag_backend"], "mutagen")
+            self.assertIsNone(summary["tag_backend_warning"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffprobe not installed")
+    def test_real_ffprobe_fallback_smoke_reports_backend(self):
+        from sortiton import tags
+
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        try:
+            library = tmp / "library"
+            library.mkdir()
+            path = library / "A - T.wav"
+            with wave.open(str(path), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(8000)
+                handle.writeframes(b"\x00\x00" * 800)
+            with mock.patch.object(tags, "MUTAGEN_AVAILABLE", False):
+                res = run_pipeline(library, tmp / "out", input_format="library")
+            summary = res["summary"]
+            self.assertEqual(summary["rows"], 1)
+            self.assertEqual(summary["tag_backend"], "ffprobe")
+            self.assertTrue(summary["tag_backend_warning"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class JurorApiReadinessTests(unittest.TestCase):
+    def setUp(self):
+        self.rules = load_rules()
+        rows = [make_row("library/A/Album/1 - A.flac", artist="Artist\u2010X")]
+        candidates, _ = analyze_chunk(rows, self.rules)
+        self.cand = next(c for c in candidates if c["rule"] == "unicode_typography")
+        self.item = make_review_item(self.cand, "review", 0.5, False, None, self.rules)
+
+    def test_response_without_logprobs_uses_decision_and_usage(self):
+        self.rules["juror"]["api_key_env"] = "SORTITON_AUDIT_TEST_KEY"
+        os.environ["SORTITON_AUDIT_TEST_KEY"] = "secret-key-must-not-leak"
+        try:
+            headers = request_headers(self.rules["juror"])
+            self.assertEqual(headers.get("Authorization"),
+                             "Bearer secret-key-must-not-leak")
+
+            def transport(_url, payload, _timeout):
+                self.assertIn("logprobs", payload)
+                return {
+                    "choices": [{"message": {"content": (
+                        '{"decision":"fix","preferred":"FAKE TYPE.","reason":"ok"}'
+                    )}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 4,
+                              "total_tokens": 14},
+                }
+
+            res = juror_decide(self.cand, self.item["card_text"], self.rules,
+                               "http://example.invalid/v1/chat/completions",
+                               transport)
+        finally:
+            os.environ.pop("SORTITON_AUDIT_TEST_KEY", None)
+        self.assertNotIn("error", res)
+        self.assertEqual(res["decision"], "fix")
+        self.assertEqual(res["preferred"], "FAKE TYPE.")
+        self.assertIsNone(res["p_fix"])
+        self.assertEqual(res["probability_source"], "none")
+        self.assertEqual(res["usage"]["total_tokens"], 14)
+        self.assertNotIn("secret-key-must-not-leak", json.dumps(res))
+
+    def test_null_p_fix_falls_back_to_confidence(self):
+        res = parse_juror_response({"choices": [{"message": {
+            "content": ('{"decision":"fix","p_fix":null,"confidence":0.7,'
+                        '"reason":"ok"}')}}]})
+        self.assertEqual(res["decision"], "fix")
+        self.assertEqual(res["p_fix"], 0.7)
+
+    def test_logprobs_can_be_disabled_and_400_falls_back(self):
+        self.rules["juror"]["use_forced_prefix_logprobs"] = False
+        seen = []
+
+        def ok_transport(_url, payload, _timeout):
+            seen.append(dict(payload))
+            return {"choices": [{"message": {
+                "content": '{"decision":"keep","p_fix":0.2,"reason":"ok"}'}}]}
+
+        res = juror_decide(self.cand, self.item["card_text"], self.rules,
+                           "http://example.invalid/v1/chat/completions", ok_transport)
+        self.assertNotIn("logprobs", seen[0])
+        self.assertEqual(res["p_fix"], 0.2)
+        self.assertEqual(res["probability_source"], "none")
+
+        self.rules["juror"]["use_forced_prefix_logprobs"] = True
+        seen.clear()
+
+        def strict_transport(url, payload, _timeout):
+            seen.append(dict(payload))
+            if "logprobs" in payload:
+                raise urllib.error.HTTPError(url, 400, "Bad Request", None,
+                                              io.BytesIO(b""))
+            return {"choices": [{"message": {
+                "content": '{"decision":"fix","preferred":"X","reason":"ok"}'}}]}
+
+        res = juror_decide(self.cand, self.item["card_text"], self.rules,
+                           "http://example.invalid/v1/chat/completions",
+                           strict_transport)
+        self.assertEqual(len(seen), 2)
+        self.assertIn("logprobs", seen[0])
+        self.assertNotIn("logprobs", seen[1])
+        self.assertNotIn("error", res)
+        self.assertEqual(res["decision"], "fix")
+
+    def test_pipeline_aggregates_juror_usage_in_summary(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        try:
+            inp = tmp / "in.jsonl"
+            make_jsonl(inp, [
+                make_row("library/Sayuri/Album/1 - A.flac", artist="Sayuri"),
+                make_row("library/Sayuri/Album/2 - B.flac", artist="Sayuri"),
+                make_row("library/Sayori/Album/3 - C.flac", artist="Sayori"),
+            ])
+
+            def transport(_url, _payload, _timeout):
+                return {
+                    "choices": [{"message": {
+                        "content": '{"decision":"keep","p_fix":0.3,"reason":"ok"}'}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20,
+                              "total_tokens": 120},
+                }
+
+            res = run_pipeline(inp, tmp / "out", use_llm=True,
+                               juror_url="http://example.invalid/v1/chat/completions",
+                               juror_transport=transport)
+            summary = res["summary"]
+            self.assertGreaterEqual(summary["juror_calls"], 1)
+            self.assertEqual(summary["juror_usage"]["calls_with_usage"],
+                             summary["juror_calls"])
+            self.assertEqual(summary["juror_usage"]["total_tokens"],
+                             120 * summary["juror_calls"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 @unittest.skipUnless(DATASET.exists(), "MB regression dataset not present")

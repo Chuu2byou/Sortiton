@@ -57,11 +57,25 @@ cover_group_review_alt_share_above = 0.2
 
 [juror]
 enabled = false
+# OpenAI-compatible endpoint (or --juror-url). Local llama-server and a
+# larger cloud API use the same card format.
+endpoint = ""
+base_url = ""
+model = "juror"
+# The key is read only from this environment variable, never from TOML/JSONL
+# or logs. Leave empty to send no Authorization header.
+api_key_env = "SORTITON_AUDIT_API_KEY"
 timeout_s = 15
+max_retries = 0
+# Optional llama.cpp knobs. Set send_reasoning_params = false for strict APIs
+# that reject unknown request fields with HTTP 400.
 reasoning = false
 enable_thinking = false
+send_reasoning_params = true
 temperature = 0.0
 top_k = 1
 max_tokens = 128
+# Logprobs are optional too: false (or an API that rejects them) falls back
+# to decision/preferred/confidence with probability_source = "none".
 use_forced_prefix_logprobs = true
 on_error = "review_keep"

@@ -76,7 +76,10 @@ Default: `%artist% - %title%`. `sortiton <command> --help` lists all options.
 
 `sortiton audit run <input> --out audit-out --no-llm` erzeugt eine
 Review-Queue, sichere Auto-Vorschläge, ignorierte FS-Sanitizer-Fälle und eine
-Zusammenfassung. Details, Konfiguration und Regressionstabelle stehen in
+Zusammenfassung. Die Queue lässt sich im Qt-Fenster im Tab **Audit Review**
+prüfen (Resume über `feedback.jsonl`, Filter, Allowlist-Vorschlag,
+Kalibrierung; nur lesend für Medien und aktive Allowlist). Details,
+Konfiguration und Regressionstabelle stehen in
 [`sortiton/audit/README.md`](sortiton/audit/README.md).
 
 ### Folders and targets

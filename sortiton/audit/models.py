@@ -8,8 +8,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_VERSION = 1
-DECISIONS = ("accept_fix", "reject_keep", "needs_context", "skip")
-SCOPES = ("item", "chunk", "artist", "album", "global")
+# Legacy CLI decisions (needs_context, skip) stay valid for old feedback files;
+# the GUI review queue stores once-scoped decisions and allowlist proposals.
+DECISIONS = ("accept_fix", "reject_keep", "allowlist_add", "defer_review",
+             "needs_context", "skip")
+SCOPES = ("item", "once", "chunk", "artist", "album", "value", "codepoint",
+          "pair", "global")
 ZONES = ("auto_suggest", "review", "ignored", "allowlisted")
 REVIEW_REQUIRED = (
     "schema_version", "candidate_id", "split", "chunk_index", "rule", "field",
