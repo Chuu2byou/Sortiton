@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 
 from ... import i18n
 from ..export.report import TSV_HEAD
 from .export_reader import ExportData, TrackRow
+from .variants import LibraryEvidence
 
-PROMPT_VERSION = "5"
+PROMPT_VERSION = "6"
 """Version of the prompt wording; bump it when any prompt text changes."""
 
 MAX_OUTPUT_TOKENS = 2560
@@ -44,6 +46,7 @@ class Chunk:
     report_text: str = ""
     columns: tuple[str, ...] = tuple(TSV_HEAD)
     row_groups: tuple[str, ...] = ()
+    evidence: str = ""
 
     @property
     def payload_columns(self) -> tuple[str, ...]:
@@ -101,12 +104,36 @@ def _row_line(row: TrackRow, columns: tuple[str, ...]) -> str:
     return "\t".join(row.cells.get(column, "") for column in columns)
 
 
+def _number_key(text: str) -> tuple[int, int, str]:
+    """Sort key for track/disc strings like ``1/3`` (missing values last)."""
+    match = re.match(r"\s*(\d+)", text or "")
+    if match:
+        return (0, int(match.group(1)), (text or "").strip().casefold())
+    return (1, 0, (text or "").strip().casefold())
+
+
+def _row_sort_key(row: TrackRow) -> tuple:
+    """Order rows of one group by album, disc, track and path.
+
+    Rows of an album thus stay together, which makes differing spellings inside
+    one album visible to the model instead of being spread across chunks.
+    """
+    album = (row.cells.get("album") or "").strip()
+    return (album.casefold(), album,
+            _number_key(row.cells.get("disc", "")),
+            _number_key(row.cells.get("track", "")),
+            row.path)
+
+
 def build_chunks(export: ExportData, chunk_chars: int,
                  lang: str | None = None) -> list[Chunk]:
     """Build the deterministic overview and packed TSV chunks for one export.
 
     Rows are packed across groups up to ``chunk_chars``; the extra ``gruppe``
-    column keeps group boundaries visible inside a packed chunk.
+    column keeps group boundaries visible inside a packed chunk.  Groups are
+    ordered by their folded, active-rule-resolved spelling so variants of the
+    same name sit next to each other; rows of a group are ordered by album,
+    disc and track so differing spellings inside an album share a chunk.
     """
     language = lang or export.lang or i18n.get_language()
     columns = tuple(export.columns or TSV_HEAD)
@@ -120,13 +147,20 @@ def build_chunks(export: ExportData, chunk_chars: int,
     for row in export.rows:
         grouped.setdefault(_group_key(row), []).append(row)
 
+    evidence = LibraryEvidence(export) if export.rows else None
+
+    def group_order(label: str) -> tuple[str, str, str]:
+        if evidence is not None:
+            return evidence.sort_key(label)
+        return (label.casefold(), label.casefold(), label)
+
     header = "\t".join(columns + (GROUP_COLUMN,))
     header_size = len(header) + 1
     current: list[TrackRow] = []
     labels: list[str] = []
     size = header_size
-    for label in sorted(grouped, key=lambda key: (key.casefold(), key)):
-        for row in grouped[label]:
+    for label in sorted(grouped, key=group_order):
+        for row in sorted(grouped[label], key=_row_sort_key):
             line = _row_line(row, columns)
             row_size = len(line) + 1 + len(label) + 1
             if current and size + row_size > chunk_chars:
@@ -145,9 +179,14 @@ def build_chunks(export: ExportData, chunk_chars: int,
         chunks.append(Chunk(0, "rows", labels[0], tuple(current), "", columns,
                             tuple(labels)))
 
-    return [Chunk(index, chunk.kind, chunk.group_label, chunk.rows,
-                  chunk.report_text, chunk.columns, chunk.row_groups)
-            for index, chunk in enumerate(chunks, start=1)]
+    result: list[Chunk] = []
+    for index, chunk in enumerate(chunks, start=1):
+        text = (evidence.for_chunk(chunk, language)
+                if evidence is not None else "")
+        result.append(Chunk(index, chunk.kind, chunk.group_label, chunk.rows,
+                            chunk.report_text, chunk.columns, chunk.row_groups,
+                            text))
+    return result
 
 
 def build_schema(max_items: int, max_fixes: int) -> dict:
@@ -238,10 +277,12 @@ def user_prompt(export: ExportData, chunk: Chunk,
         language, "analyze.prompt.no_rules")
     kind_hint = i18n.t_in(language, f"analyze.prompt.{chunk.kind}")
     columns = ", ".join(chunk.payload_columns)
+    evidence = chunk.evidence.strip()
+    evidence_block = evidence + "\n\n" if evidence else ""
     return i18n.t_in(
         language, "analyze.prompt.user",
         active_rules=rules_text, kind_hint=kind_hint,
-        columns=columns, data=chunk.payload)
+        evidence=evidence_block, columns=columns, data=chunk.payload)
 
 
 def output_token_cap(llm_ctx: int) -> int:

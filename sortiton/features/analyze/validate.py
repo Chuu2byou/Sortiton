@@ -12,6 +12,7 @@ from ...tags import MULTI_VALUE_FIELDS
 from ..fixes import parse as fixes_parse
 from . import prompt
 from .export_reader import ExportData
+from .variants import fold, is_variant
 
 _VALUE_SPLIT = re.compile(r"\s*[|;]\s*")
 _EXPORT_FIELD = {"album_artist": "albumartist"}
@@ -232,6 +233,20 @@ class Validator:
         self._warnings: list[RuleWarning] = []
         self._findings: list[Finding] = []
         self._rejected: list[Rejected] = []
+        self._accepted_blocks: list[str] = []
+        # Observed values and multi-value parts of the whole library, used to
+        # reject invented fix targets.
+        self._observed: dict[str, set[str]] = {}
+        self._observed_parts: dict[str, set[str]] = {}
+        for (_path, column), raw in index.cell.items():
+            value = raw.strip()
+            if not value:
+                continue
+            self._observed.setdefault(column, set()).add(value)
+        for column in ("artist", "albumartist", "genre"):
+            for value in self._observed.get(column, ()):
+                for part in _value_list(value):
+                    self._observed_parts.setdefault(column, set()).add(part)
 
     def add_chunk(self, chunk: int, data: object) -> None:
         """Process one parsed model reply."""
@@ -239,9 +254,10 @@ class Validator:
             self._reject("chunk", chunk, "analyze.reject.schema",
                          {"detail": "reply is not an object"}, {})
             return
+        # Rules first: a fix may rely on a rule accepted in the same reply.
+        self._add_rules(chunk, data.get("regeln", {}))
         self._add_fixes(chunk, data.get("korrekturen", []))
         self._add_findings(chunk, data.get("befunde", []))
-        self._add_rules(chunk, data.get("regeln", {}))
 
     def finish(self) -> ValidationResult:
         """Resolve fix conflicts and return the complete result."""
@@ -340,6 +356,10 @@ class Validator:
             if old_norm == new_norm:
                 self._reject("fix", chunk, "analyze.reject.noop", {}, raw)
                 continue
+            if not self._is_grounded(internal, old, new):
+                self._reject("fix", chunk, "analyze.reject.fix_ungrounded",
+                             {"value": new}, raw)
+                continue
             key = (path, internal)
             if key not in self._fix_groups:
                 self._fix_groups[key] = []
@@ -347,6 +367,73 @@ class Validator:
             self._fix_groups[key].append(_FixCandidate(
                 chunk, path, internal, field_out, old, new,
                 new_norm, old_norm, cell))
+
+    # --- grounding --------------------------------------------------------
+    def _combined_rules_text(self) -> str:
+        parts = [self.active_rules.rstrip()]
+        parts.extend(block.rstrip() for block in self._accepted_blocks)
+        return "\n".join(part for part in parts if part.strip())
+
+    def _rules_after(self) -> rules.CustomRules:
+        parsed, _warnings = rules.parse_custom_rules(
+            self._combined_rules_text() + "\n",
+            file_name="my_rules.vorschlag.ini")
+        return parsed
+
+    def _is_grounded(self, internal: str, old: str, new: str) -> bool:
+        """Whether ``new`` is backed by the library or by ``old``."""
+        if not new.strip():
+            return True
+        if internal in ("artist", "albumartist", "genre"):
+            return self._grounded_tag(internal, old, new)
+        if internal in ("album", "title"):
+            if (new.strip() in self._observed.get(internal, ())
+                    or fold(old) == fold(new)):
+                return True
+            stripped = old.strip()
+            if len(new.strip()) < len(stripped) and \
+                    stripped.startswith(new.strip()):
+                rest = stripped[len(new.strip()):]
+                return bool(rest) and rest[0] in " ([【（-"
+            return False
+        if internal == "year":
+            old_digits = re.sub(r"\D", "", old)
+            new_digits = re.sub(r"\D", "", new)
+            return (new.strip() in self._observed.get("year", ())
+                    or bool(old_digits and old_digits == new_digits))
+        if internal in ("track", "disc"):
+            if new.strip() in self._observed.get(internal, ()):
+                return True
+            old_num = re.match(r"\s*(\d+)", old)
+            new_num = re.match(r"\s*(\d+)", new)
+            return bool(old_num and new_num
+                        and old_num.group(1) == new_num.group(1))
+        return True
+
+    def _grounded_tag(self, internal: str, old: str, new: str) -> bool:
+        """Grounding for multi-value artist and genre fixes."""
+        old_parts = _value_list(old)
+        new_parts = _value_list(new)
+        if not new_parts:
+            return True
+        after_rules = self._rules_after()
+        cleaner = rules.clean_genre if internal == "genre" else rules.clean_artist
+        if _value_list(cleaner(old, after_rules)) == new_parts:
+            return True
+        observed = self._observed_parts.get(internal, set())
+        for part in new_parts:
+            if not (part in observed or part in old_parts
+                    or any(is_variant(part, other) for other in old_parts)):
+                return False
+        # Do not lose a part without evidence (variant or rule cleanup).
+        if len(new_parts) < len(old_parts):
+            for part in old_parts:
+                if part in new_parts:
+                    continue
+                if any(is_variant(part, other) for other in new_parts):
+                    continue
+                return False
+        return True
 
     # --- findings ---------------------------------------------------------
     def _add_findings(self, chunk: int, findings: object) -> None:
@@ -469,18 +556,24 @@ class Validator:
                              {"section": section}, item)
                 return
             key, value = next(iter(parsed.genres.items()))
-            if not value.strip():
-                # An empty genre rule deletes the tag instead of renaming it;
-                # that is never a metadata suggestion.
-                self._reject("rule", chunk, "analyze.reject.rule_empty_genre",
-                             {"rule": key}, item)
-                return
         else:
             if len(parsed.protected) != 1 or parsed.protected[0][1] != "":
                 self._reject("rule", chunk, "analyze.reject.rule_value",
                              {"section": section}, item)
                 return
             value = ""
+        if section in ("artist", "genre") and value.strip():
+            key_parts = _value_list(key)
+            value_parts = _value_list(value)
+            if len(value_parts) < len(key_parts):
+                dropped = [part for part in key_parts
+                           if not any(fold(part) == fold(other)
+                                      or is_variant(part, other)
+                                      for other in value_parts)]
+                if dropped:
+                    self._reject("rule", chunk, "analyze.reject.rule_collapse",
+                                 {"part": dropped[0]}, item)
+                    return
         candidate = _RuleCandidate(section, key, value, chunk, block)
         status = self._check_active(candidate, item)
         if status == "skip":
@@ -505,6 +598,7 @@ class Validator:
                                 candidate.value, chunk)
         self._rule_map[key_norm] = accepted
         self._accepted_rules.append(accepted)
+        self._accepted_blocks.append(candidate.block)
         if len(changed) > 1:
             self._warnings.append(RuleWarning(
                 candidate.section, candidate.key, candidate.value, chunk,
@@ -552,8 +646,13 @@ class Validator:
     def _simulate(self, candidate: _RuleCandidate,
                   item: dict[str, str]) -> list[str] | None:
         """Return the values changed by the rule, or None when rejected."""
-        text = self.active_rules.rstrip()
-        combined = (text + "\n" + candidate.block) if text else candidate.block
+        base = self._combined_rules_text()
+        before = self._before
+        if base:
+            before, _warnings = rules.parse_custom_rules(
+                base + "\n", file_name="my_rules.vorschlag.ini")
+        combined = ((base + "\n" + candidate.block) if base
+                    else candidate.block)
         after, _warnings = rules.parse_custom_rules(
             combined + "\n", file_name="my_rules.vorschlag.ini")
         if candidate.section == "genre":
@@ -565,7 +664,7 @@ class Validator:
         changed: list[str] = []
         for value in sorted(values, key=lambda text_value: (text_value.casefold(),
                                                             text_value)):
-            before_value = cleaner(value, self._before)
+            before_value = cleaner(value, before)
             after_value = cleaner(value, after)
             if before_value != after_value:
                 changed.append(value)

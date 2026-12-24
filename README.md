@@ -54,6 +54,7 @@ Without `--apply` every command is a preview.
 | `fixes` | Apply CSV corrections |
 | `export` | Reports for an LLM |
 | `analyze` | Evaluate an export folder with a local LLM |
+| `audit` | Read-only prefilter, allowlist, optional juror and review queue (`run`, `review`, `calibrate`) |
 | `rules` | Check or create `my_rules.ini` |
 | `restore` | Undo a run |
 
@@ -70,6 +71,13 @@ sortiton restore --apply
 Placeholders: `%artist%`, `%albumartist%`, `%album%`, `%title%`, `%track%`,
 `%disc%`, `%year%`.
 Default: `%artist% - %title%`. `sortiton <command> --help` lists all options.
+
+### Audit (dry-run)
+
+`sortiton audit run <input> --out audit-out --no-llm` erzeugt eine
+Review-Queue, sichere Auto-Vorschläge, ignorierte FS-Sanitizer-Fälle und eine
+Zusammenfassung. Details, Konfiguration und Regressionstabelle stehen in
+[`sortiton/audit/README.md`](sortiton/audit/README.md).
 
 ### Folders and targets
 

@@ -507,7 +507,7 @@ FEATURE = Feature(
                "cli.analyze.reasoning_budget",
                flags=("--reasoning-budget",), minimum=0, maximum=8192,
                section="advanced"),
-        Option("llm_chunk_chars", "int", 8000, "cli.analyze.chunk_chars",
+        Option("llm_chunk_chars", "int", 6000, "cli.analyze.chunk_chars",
                flags=("--llm-chunk-chars",), minimum=1000, maximum=32000,
                section="advanced"),
         Option("llm_timeout", "int", 600, "cli.analyze.timeout",

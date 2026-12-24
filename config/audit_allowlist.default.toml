@@ -1,0 +1,28 @@
+# Sortiton audit allowlist (JSON-like keys, dry-run; matched before the juror)
+# Add exact values here only after a human has reviewed them.
+
+[artists]
+allow = []
+
+[values]
+# field = ["allowed", ...]
+artist = []
+albumartist = []
+album = []
+title = []
+genre = []
+
+[unicode]
+allowed_codepoints = []
+allowed_in_value = []
+allowed_in_artist = []
+
+[pairs]
+# { field = "artist", alt = "...", ref = "..." }
+allow = []
+
+[albums]
+allow = []
+
+[genres]
+allowed_variants = []

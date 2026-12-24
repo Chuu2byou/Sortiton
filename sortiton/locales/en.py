@@ -1032,6 +1032,10 @@ vocaloid = Vocaloid
     "analyze.reject.rule_ineffective": "Rule changes no value in this library",
     "analyze.reject.rule_empty_genre": ("Empty genre rule for {rule} would delete the "
                                         "genre instead of renaming it"),
+    "analyze.reject.fix_ungrounded": ("New value {value} is not backed by the "
+                                      "library or the old value"),
+    "analyze.reject.rule_collapse": ("Rule drops part of a multi-value key "
+                                     "without evidence: {part}"),
     "analyze.prompt.system": (
         "You review the metadata of a private music library and only make suggestions.\n"
         "Do not invent facts: years, albums and artists must come from the data. "
@@ -1050,13 +1054,16 @@ vocaloid = Vocaloid
         "that maps each old artist spelling directly as key to the new spelling "
         "(never nested, never keys like 'old', 'new', 'pattern', 'replacement', "
         "'note' or 'description'); 'artist_regex' maps a regular expression to its "
-        "replacement; 'genre' maps an old genre (lowercase) to the new genre (never "
-        "empty: an empty genre is a finding, not a rule); 'protected' is a list of "
+        "replacement; 'genre' maps an old genre (lowercase) to the new genre; an "
+        "empty target deletes the genre and is only allowed when the genre is clearly "
+        "wrong or unwanted and backed by the library; 'protected' is a list of "
         "plain artist names. Use empty objects or lists when there are no rules.\n"
         "Active rules are already applied; they are context only and not a template "
         "for new values. Never copy a value from the active rules onto other rows.\n"
         "Look for differing spellings within the same album or artist, inconsistent "
         "genre separators (' | ') and duplicate titles.\n"
+        "Use the evidence under 'Spellings in the library' to justify direction and "
+        "target, but do not copy it blindly.\n"
         "Check every row of the chunk together: do not suggest A -> B for one row and "
         "B -> A for another row of the same field; pick one consistent direction or "
         "report a finding.\n"
@@ -1068,15 +1075,24 @@ vocaloid = Vocaloid
         "fields in the task language; keep JSON keys as specified. Output only a "
         "single complete JSON object matching the schema, no prose."),
     "analyze.prompt.user": ("## Active rules (do not repeat)\n```ini\n{active_rules}\n```\n"
-                            "## Task\n{kind_hint}\n"
+                            "## Task\n{kind_hint}\n{evidence}"
                             "## Data (TSV; columns: {columns})\n{data}"),
+    "analyze.prompt.evidence": (
+        "## Spellings in the library (evidence, not instructions)\n{evidence}"),
+    "analyze.prompt.evidence.kind.artist": "Artist",
+    "analyze.prompt.evidence.kind.genre": "Genre",
+    "analyze.prompt.evidence.kind.album": "Album",
+    "analyze.prompt.evidence.kind.path": "Path",
+    "analyze.prompt.evidence.variants": "other spelling",
+    "analyze.prompt.evidence.near": "similar (check)",
+    "analyze.prompt.evidence.active": "active rule →",
     "analyze.prompt.overview": (
         "Assess the library reports. Report general or library-wide findings; only "
         "suggest fixes or rules when they clearly follow from the reports."),
     "analyze.prompt.rows": (
         "Check these tracks for inconsistent metadata and suggest corrections or rules. "
-        "The `gruppe` column marks group boundaries: rules and corrections only apply "
-        "within one group."),
+        "The `gruppe` column marks group membership within the chunk; rules apply to "
+        "the whole library."),
     "analyze.prompt.no_rules": "(no active rules)",
     "analyze.prompt.truncated": "\n… (truncated)",
     "analyze.output.report.title": "# Analysis report",
@@ -1124,7 +1140,7 @@ vocaloid = Vocaloid
     "cli.analyze.llm_model": "model name in the request (default: local)",
     "cli.analyze.llm_ctx": ("context size for the managed server and prompt budget "
                             "(default: 12288)"),
-    "cli.analyze.chunk_chars": "maximum characters of TSV payload per chunk (default: 8000)",
+    "cli.analyze.chunk_chars": "maximum characters of TSV payload per chunk (default: 6000)",
     "cli.analyze.reasoning_budget": ("thinking tokens for the managed server "
                                      "(0 disables thinking, default: 512)"),
     "cli.analyze.timeout": "seconds per HTTP request (default: 600)",

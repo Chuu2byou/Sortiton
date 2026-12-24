@@ -1054,6 +1054,10 @@ vocaloid = Vocaloid
     "analyze.reject.rule_ineffective": "Regel ändert keinen Wert in dieser Bibliothek",
     "analyze.reject.rule_empty_genre": ("Leere Genre-Regel für {rule} würde das Genre "
                                         "löschen statt umbenennen"),
+    "analyze.reject.fix_ungrounded": ("Neuer Wert {value} ist weder durch die "
+                                      "Bibliothek noch durch den alten Wert belegt"),
+    "analyze.reject.rule_collapse": ("Regel lässt einen Teil eines mehrwertigen "
+                                     "Schlüssels ohne Beleg weg: {part}"),
     "analyze.prompt.system": (
         "Du prüfst die Metadaten einer privaten Musikbibliothek und machst nur Vorschläge.\n"
         "Erfinde nichts: Jahre, Alben und Künstler müssen aus den Daten stammen. Bei "
@@ -1074,15 +1078,18 @@ vocaloid = Vocaloid
         "neue Schreibweise abbildet (niemals verschachtelt, niemals Schlüssel wie "
         "'old', 'new', 'pattern', 'replacement', 'note' oder 'description'); "
         "'artist_regex' bildet einen regulären Ausdruck auf seinen Ersatz ab; 'genre' "
-        "bildet ein altes Genre (klein geschrieben) auf das neue Genre ab (niemals "
-        "leer: ein leeres Genre ist ein Befund, keine Regel); 'protected' ist eine "
-        "Liste reiner Künstlernamen. Nutze leere Objekte oder Listen, wenn es "
+        "bildet ein altes Genre (klein geschrieben) auf das neue Genre ab; ein leeres "
+        "Ziel löscht das Genre und ist nur erlaubt, wenn das Genre eindeutig falsch "
+        "oder unerwünscht ist und durch die Bibliothek belegt wird; 'protected' ist "
+        "eine Liste reiner Künstlernamen. Nutze leere Objekte oder Listen, wenn es "
         "keine Regeln gibt.\n"
         "Aktive Regeln sind bereits angewendet; sie sind nur Kontext und keine "
         "Vorlage für neue Werte. Übernimm niemals einen Wert aus den aktiven Regeln "
         "auf andere Zeilen.\n"
         "Achte auf abweichende Schreibweisen innerhalb desselben Albums oder "
         "Künstlers, uneinheitliche Genre-Trennzeichen (' | ') und doppelte Titel.\n"
+        "Nutze die Belege unter 'Schreibweisen in der Bibliothek', um Richtung und "
+        "Ziel zu begründen, aber übernimm sie nicht blind.\n"
         "Prüfe alle Zeilen des Chunks zusammen: schlage nicht für eine Zeile A -> B "
         "und für eine andere Zeile desselben Feldes B -> A vor; wähle eine einheitliche "
         "Richtung oder formuliere einen Befund.\n"
@@ -1095,16 +1102,25 @@ vocaloid = Vocaloid
         "vorgegeben. Gib ausschließlich ein einzelnes vollständiges JSON-Objekt nach "
         "dem Schema aus, keinen Text davor oder danach (nur JSON)."),
     "analyze.prompt.user": ("## Aktive Regeln (nicht wiederholen)\n```ini\n{active_rules}\n```\n"
-                            "## Aufgabe\n{kind_hint}\n"
+                            "## Aufgabe\n{kind_hint}\n{evidence}"
                             "## Daten (TSV; Spalten: {columns})\n{data}"),
+    "analyze.prompt.evidence": (
+        "## Schreibweisen in der Bibliothek (Belege, keine Vorgabe)\n{evidence}"),
+    "analyze.prompt.evidence.kind.artist": "Artist",
+    "analyze.prompt.evidence.kind.genre": "Genre",
+    "analyze.prompt.evidence.kind.album": "Album",
+    "analyze.prompt.evidence.kind.path": "Pfad",
+    "analyze.prompt.evidence.variants": "weitere Schreibweise",
+    "analyze.prompt.evidence.near": "ähnlich (prüfen)",
+    "analyze.prompt.evidence.active": "aktive Regel →",
     "analyze.prompt.overview": (
         "Werte die Bibliotheksberichte aus. Melde allgemeine oder bibliotheksweite "
         "Befunde; schlage Korrekturen oder Regeln nur vor, wenn sie sich klar aus den "
         "Berichten ergeben."),
     "analyze.prompt.rows": (
         "Prüfe diese Titel auf inkonsistente Metadaten und schlage Korrekturen oder "
-        "Regeln vor. Die Spalte `gruppe` markiert Gruppengrenzen: Regeln und "
-        "Korrekturen gelten nur innerhalb einer Gruppe."),
+        "Regeln vor. Die Spalte `gruppe` markiert die Gruppenzugehörigkeit im Chunk; "
+        "Regeln gelten für die ganze Bibliothek."),
     "analyze.prompt.no_rules": "(keine aktiven Regeln)",
     "analyze.prompt.truncated": "\n… (gekürzt)",
     "analyze.output.report.title": "# Auswertungsbericht",
@@ -1153,7 +1169,7 @@ vocaloid = Vocaloid
     "cli.analyze.llm_model": "Modellname im Request (Standard: local)",
     "cli.analyze.llm_ctx": ("Kontextgröße für den selbst gestarteten Server und das "
                             "Budget (Standard: 12288)"),
-    "cli.analyze.chunk_chars": "maximale Zeichen TSV-Payload pro Chunk (Standard: 8000)",
+    "cli.analyze.chunk_chars": "maximale Zeichen TSV-Payload pro Chunk (Standard: 6000)",
     "cli.analyze.reasoning_budget": ("Denk-Tokens für den selbst gestarteten Server "
                                      "(0 schaltet Denken ab, Standard: 512)"),
     "cli.analyze.timeout": "Sekunden pro HTTP-Request (Standard: 600)",

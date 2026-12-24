@@ -657,6 +657,12 @@ def test_fix_validation(tmp_path) -> None:
         row("Artist/Album/two.flac", artist="Old2", albumartist="VA",
             album="B", title="Two", track="2", disc="1", year="2021",
             genre="G"),
+        row("Artist/Album/three.flac", artist="New Artist | A | B",
+            albumartist="Various", album="C", title="New Song", track="3/3",
+            disc="1", year="2022", genre="Indie"),
+        row("Pool/Reference.flac", artist="Reference", album="Reference",
+            title="Reference", track="4/4", disc="1", year="2023",
+            genre="X | Y"),
     ]
     make_export(export_dir, rows, prompt_rules="[Artist]\nRock = Rock")
     data = export_reader.read_export(export_dir, "en")
@@ -754,21 +760,21 @@ def test_fix_validation(tmp_path) -> None:
         if not _make_flac(track):
             pytest.skip("fixes preview: ffmpeg failed to build FLAC")
         from sortiton.tags import write_tags
-        write_tags(track, {"artist": "Old", "title": "Song", "track": "1"})
+        write_tags(track, {"artist": "Old", "title": "Song (Live)", "track": "1"})
         server_dir = tmp_path / "export-preview"
         make_export(server_dir, [
-            row("Artist/Album/one.flac", artist="Old", album="", title="Song",
-                track="1", disc="", year="", genre="",
+            row("Artist/Album/one.flac", artist="Old", album="",
+                title="Song (Live)", track="1", disc="", year="", genre="",
                 albumartist="", sek="", kbps="", codec="", cover="")])
         fake = SimpleNamespace(url="", port=0)
         # Use a tiny in-test HTTP server through the shared fixture machinery.
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         httpd.daemon_threads = True
         httpd.replies = deque([advice(korrekturen=[
-            {"path": "Artist/Album/one.flac", "feld": "title", "alt": "Song",
-             "neu": "New Song"},
+            {"path": "Artist/Album/one.flac", "feld": "title",
+             "alt": "Song (Live)", "neu": "Song"},
             {"path": "Artist/Album/one.flac", "feld": "track", "alt": "1",
-             "neu": "2/3"}])])
+             "neu": "1/3"}])])
         httpd.default_reply = json.dumps(EMPTY_ADVICE, ensure_ascii=False)
         httpd.requests, httpd.health_calls, httpd.health_status = [], [], 200
         httpd.on_request = None
@@ -874,11 +880,9 @@ def test_rule_validation(tmp_path) -> None:
           reasons.count("analyze.reject.rule_parse") == 3, str(reasons))
     check("empty key rejected", "analyze.reject.rule_key" in reasons)
     check("unknown section rejected", "analyze.reject.rule_section" in reasons)
-    check("empty genre rule rejected",
-          reasons.count("analyze.reject.rule_empty_genre") == 1
-          and not any(item.section == "genre" and item.key == "old"
-                      for item in result.rules),
-          str([(r.reason, r.item) for r in result.rejected]))
+    check("empty genre rule accepted when it deletes an existing genre",
+          ("genre", "old") in accepted and accepted[("genre", "old")].value == "",
+          str([(r.section, r.key, r.value) for r in result.rules]))
 
     chunks = prompt.build_chunks(data, 8000, "en")
     from sortiton.features.analyze import _build_outputs
@@ -909,6 +913,70 @@ def test_rule_validation(tmp_path) -> None:
                                    "x.ini")[1] == [])
 
 
+def test_grounding_evidence_and_rule_collapse(tmp_path) -> None:
+    export_dir = tmp_path / "export"
+    rows = [
+        row("A/1.flac", artist="Ado", album="Alb", title="Song",
+            genre="Rock | J-Pop"),
+        row("A/2.flac", artist="ado", album="Alb", title="Song (Live)",
+            genre="J-Pop"),
+    ]
+    make_export(export_dir, rows, prompt_rules="")
+    data = export_reader.read_export(export_dir, "en")
+    validator = validate.Validator(validate.build_index(data), "")
+
+    def fix(path, field, old, new):
+        return {"path": path, "feld": field, "alt": old, "neu": new}
+
+    p1, p2 = "A/1.flac", "A/2.flac"
+    validator.add_chunk(1, {
+        "befunde": [],
+        "regeln": {"artist": {"Bad": "Other"},
+                   "artist_regex": {},
+                   "genre": {"rock | j-pop": "Rock"},
+                   "protected": []},
+        "korrekturen": [
+            fix(p1, "artist", "Ado", "ado"),            # variant accepted
+            fix(p1, "artist", "Ado", "Invented"),       # invented value
+            fix(p1, "title", "Song", "Song Extra"),     # invented title
+            fix(p1, "genre", "Rock | J-Pop", "J-Pop"),  # silent part loss
+            fix(p2, "title", "Song (Live)", "Song"),    # decoration removed
+            fix(p2, "genre", "J-Pop", ""),              # explicit deletion
+        ]})
+    result = validator.finish()
+    fixes = {(item.path, item.field): item for item in result.fixes}
+    reasons = [item.reason for item in result.rejected]
+    check("variant fix accepted", fixes.get((p1, "artist")) is not None
+          and fixes[(p1, "artist")].new == "ado", str(list(fixes)))
+    check("invented artist rejected as ungrounded",
+          any(item.reason == "analyze.reject.fix_ungrounded"
+              and item.params.get("value") == "Invented" for item in result.rejected))
+    check("invented title rejected as ungrounded",
+          any(item.reason == "analyze.reject.fix_ungrounded"
+              and item.params.get("value") == "Song Extra" for item in result.rejected))
+    check("dropping a non-variant part is rejected",
+          any(item.reason == "analyze.reject.fix_ungrounded"
+              and item.params.get("value") == "J-Pop" for item in result.rejected))
+    check("removing a title decoration is accepted",
+          fixes.get((p2, "title")) is not None and fixes[(p2, "title")].new == "Song")
+    check("empty genre fix is accepted", fixes.get((p2, "genre")) is not None
+          and fixes[(p2, "genre")].new == "")
+    check("rule dropping a key part without evidence is rejected",
+          reasons.count("analyze.reject.rule_collapse") == 1
+          and not any(item.section == "genre" and item.key == "rock | j-pop"
+                      for item in result.rules), str(reasons))
+
+    chunks = prompt.build_chunks(data, 8000, "en")
+    rows_chunk = next(chunk for chunk in chunks if chunk.kind == "rows")
+    check("evidence names the other spelling of a name",
+          "other spelling" in rows_chunk.evidence
+          and "„ado“" in rows_chunk.evidence, rows_chunk.evidence)
+    user = prompt.user_prompt(data, rows_chunk, "en")
+    check("user prompt carries the evidence section",
+          "Spellings in the library" in user and "„ado“" in user
+          and "## Data (TSV" in user, user[:400])
+
+
 # ---------------------------------------------------------------------------
 # 7. outputs and path safety
 
@@ -923,7 +991,9 @@ def test_outputs_and_safety(tmp_path, fake_llm, monkeypatch) -> None:
     make_export(
         export_dir,
         [row("Artist/Album/one.flac", artist="Artist", album="Album",
-             title="Song", genre="Rock", track="1/3", year="2020")],
+             title="Song", genre="Rock", track="1/3", year="2020"),
+         row("Artist/Album/two.flac", artist="Artist", album="Album",
+             title="New Song", genre="Rock", track="2/3", year="2020")],
         reports={"01_zusammenfassung.md": "Overview line about the library.",
                  "02_auffaelligkeiten.md": "Anomaly line.",
                  "03_duplikate.md": "Duplicate line."},
@@ -1416,7 +1486,7 @@ def test_cli_registry_and_tokens() -> None:
           and parsed_defaults.llm_gguf is None
           and parsed_defaults.llm_model == "local"
           and parsed_defaults.llm_ctx == 12288
-          and parsed_defaults.llm_chunk_chars == 8000
+          and parsed_defaults.llm_chunk_chars == 6000
           and parsed_defaults.llm_timeout == 600
           and parsed_defaults.llm_retries == 1
           and parsed_defaults.max_chunks == 0
@@ -1459,6 +1529,8 @@ def test_analyze_i18n_keys() -> None:
         "analyze.cache.hit", "analyze.done", "analyze.prompt.system",
         "analyze.prompt.user", "analyze.prompt.overview",
         "analyze.prompt.rows", "analyze.prompt.no_rules",
+        "analyze.prompt.evidence", "analyze.reject.fix_ungrounded",
+        "analyze.reject.rule_collapse",
     ]
     for key in required:
         check(f"{key} exists in en and de", key in en and key in de, key)

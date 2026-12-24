@@ -65,4 +65,4 @@ markers = [
 packages = ["sortiton", "sortiton.gui_qt", "sortiton.locales",
             "sortiton.features", "sortiton.features.export",
             "sortiton.features.analyze", "sortiton.features.fixes",
-            "sortiton.features.dedupe", "sortiton.tasks"]
+            "sortiton.features.dedupe", "sortiton.audit", "sortiton.tasks"]

@@ -1,0 +1,67 @@
+# Sortiton audit rules (dry-run defaults, never applied automatically)
+
+[meta]
+schema_version = 1
+
+[fs_sanitization]
+enabled = true
+unicode_norm = "NFC"
+replace_map = { "/" = "_", ":" = "_", "*" = "_", "?" = "_", "\"" = "_", "<" = "_", ">" = "_", "\\" = "_" }
+multi_value_separators = [";", "|"]
+canonical_separator = "; "
+preserve_spaces = true
+ignore_sanitized_diffs = true
+
+[conventions]
+# Target separator for multi-artist values ("; " or " | "). Separator
+# suggestions are auto-suggested only for artist/albumartist; album stays in
+# review. Setting this to "ignore" disables the rule entirely.
+multi_artist_separator = "; "
+feat_style = "feat."
+genre_case = "lower"
+canonical_genres = {}
+
+[thresholds]
+fuzzy_min_len = 5
+fuzzy_max_len_diff = 2
+fuzzy_strict_ratio = 0.90
+fuzzy_review_ratio = 0.80
+group_min_tracks = 2
+
+[unicode]
+enabled = true
+dedupe_by = ["field", "codepoint", "value"]
+flag_invisible_control = true
+flag_mixed_script_word = true
+flag_atypical_punct = true
+force_review_typography = true
+max_cards_per_char_per_run = 20
+
+[routing]
+auto_suggest_p_fix_min = 0.85
+review_p_fix_min = 0.25
+force_review_rules = [
+  "unicode_atypical",
+  "unicode_typography",
+  "unicode_invisible",
+  "unicode_mixed_script",
+  "fuzzy_review",
+  "title_vs_filename",
+  "genre_variant",
+]
+force_review_on_tie = true
+force_review_on_path_conflict = true
+multi_artist_separator_review_fields = ["album"]
+cover_group_protect_refs = ["n"]
+cover_group_review_alt_share_above = 0.2
+
+[juror]
+enabled = false
+timeout_s = 15
+reasoning = false
+enable_thinking = false
+temperature = 0.0
+top_k = 1
+max_tokens = 128
+use_forced_prefix_logprobs = true
+on_error = "review_keep"
