@@ -41,9 +41,8 @@ from sortiton.audit.review import (  # noqa: E402
     read_proposal,
 )
 
-REAL_QUEUE = pathlib.Path(
-    "/tmp/sortiton_audit_check/v3_policy/real_musik_juror/review_queue.jsonl"
-)
+REAL_QUEUE = (pathlib.Path(tempfile.gettempdir()) / "sortiton_audit_check"
+              / "v3_policy" / "real_musik_juror" / "review_queue.jsonl")
 
 
 def make_item(cid: str, *, rule: str = "spacing", field: str = "artist",
@@ -316,6 +315,91 @@ class AuditReviewPageTests(unittest.TestCase):
         self.app.processEvents()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_autoload_prefills_paths_and_loads_queue(self):
+        queue = self.tmp / "review_queue.jsonl"
+        write_queue(queue, [make_item("c1", ref="FAKE TYPE")])
+        (self.tmp / "summary.json").write_text(
+            json.dumps({"source": "/music", "rows": 2, "candidates_total": 1,
+                        "zones": {"review": 1}, "tag_backend": "mutagen"}),
+            encoding="utf-8")
+        with mock.patch.dict(os.environ, {"SORTITON_AUDIT_QUEUE": str(queue)}):
+            self.page._autoload_default_queue()
+        self.assertIsNotNone(self.page.session)
+        self.assertEqual(self.page._queue_edit.text(), str(queue))
+        self.assertEqual(self.page._feedback_edit.text(),
+                         str(self.tmp / "feedback.jsonl"))
+        self.assertEqual(self.page._proposal_edit.text(),
+                         str(self.tmp / "allowlist.proposed.toml"))
+        self.assertEqual(self.page._feedback_edit.cursorPosition(), 0)
+        self.assertEqual(self.page._feedback_edit.toolTip(),
+                         str(self.tmp / "feedback.jsonl"))
+        self.assertTrue(self.page._summary_label.isVisibleTo(self.page))
+        self.assertIn("review=1", self.page._summary_label.text())
+        self.assertIn("mutagen", self.page._summary_label.text())
+        self.assertEqual(self.page._card_list.count(), 1)
+        self.assertEqual(self.page.chosen_edit.text(), "FAKE TYPE")
+
+    def test_options_collapse_in_small_window_and_keep_detail_usable(self):
+        from PySide6.QtCore import QPoint
+        queue = self.tmp / "review_queue.jsonl"
+        write_queue(queue, [make_item("c1")])
+        self.page.resize(820, 451)
+        self.page.show()
+        self.app.processEvents()
+        self.assertTrue(self.page.load_queue(queue))
+        self.app.processEvents()
+        self.assertFalse(self.page._options_panel.isVisible())
+        self.assertFalse(self.page._options_button.isChecked())
+        self.assertGreaterEqual(self.page._detail_scroll.height(), 100)
+        self.assertTrue(self.page.chosen_edit.isVisible())
+        self.assertTrue(self.page.note_edit.isVisible())
+        self.assertTrue(self.page.accept_button.isVisible())
+        bottom = self.page.accept_button.mapTo(
+            self.page, QPoint(0, self.page.accept_button.height())).y()
+        self.assertLessEqual(bottom, self.page.height())
+        self.page.resize(1100, 671)
+        self.app.processEvents()
+        self.assertTrue(self.page._options_panel.isVisible())
+        self.assertTrue(self.page._options_button.isChecked())
+
+    def test_connection_label_never_shows_the_api_key_value(self):
+        secret = "test-secret-value-123"
+        with mock.patch.dict(os.environ, {"SORTITON_AUDIT_API_KEY": secret}):
+            self.page._update_connection_label()
+        visible = (self.page._connection_label.text() + " "
+                   + self.page._connection_label.toolTip())
+        self.assertIn("SORTITON_AUDIT_API_KEY", visible)
+        self.assertNotIn(secret, visible)
+
+    def test_dark_theme_renders_readable_markup_colours(self):
+        from sortiton import palette
+        self.page.set_theme("dark")
+        markup = self.page._visible_markup(" ")
+        self.assertIn(palette.DARK["ACCENT"], markup)
+        self.page.set_theme("light")
+        markup = self.page._visible_markup(" ")
+        self.assertIn(palette.LIGHT["ACCENT"], markup)
+
+    def test_keyboard_accept_and_keep_shortcuts(self):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        queue = self.tmp / "review_queue.jsonl"
+        write_queue(queue, [
+            make_item("c1", alt="A  B", ref="A B"),
+            make_item("c2", alt="C  D", ref="C D"),
+        ])
+        self.assertTrue(self.page.load_queue(queue))
+        self.assertEqual(self.page._current_id, "c1")
+        accept = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A,
+                           Qt.KeyboardModifier.NoModifier, "a")
+        self.app.sendEvent(self.page._card_list, accept)
+        self.assertEqual(self.page.session.decision_for("c1"), "accept_fix")
+        self.assertEqual(self.page._current_id, "c2")
+        keep = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_K,
+                         Qt.KeyboardModifier.NoModifier, "k")
+        self.app.sendEvent(self.page._card_list, keep)
+        self.assertEqual(self.page.session.decision_for("c2"), "reject_keep")
+
     def test_page_loads_filters_decides_and_calibrates(self):
         queue = self.tmp / "review_queue.jsonl"
         write_queue(queue, [
@@ -341,7 +425,8 @@ class AuditReviewPageTests(unittest.TestCase):
         self.assertEqual(row["chosen_value"], "FAKE TYPE.")
         self.assertEqual(self.page._current_id, "c2")
         self.assertEqual(self.page.session.counts()["decided"], 1)
-        self.assertIn("accept_fix 1", self.page._counts_label.text())
+        self.assertIn("accept_fix 1", self.page._counts_label.toolTip())
+        self.assertIn("1", self.page._counts_label.text())
 
         rule_combo = self.page._rule_filter
         self.assertGreaterEqual(rule_combo.findData("spacing"), 0)
@@ -369,6 +454,28 @@ class AuditReviewPageTests(unittest.TestCase):
         self.page._view_switch.setCurrentIndex(1)
         self.assertEqual(len(self.page._auto_items), 1)
 
+    def test_diff_markup_and_status_chips(self):
+        from sortiton.gui_qt.audit_review import diff_markup
+        alt_html, ref_html = diff_markup("FAKE  TYPE..", "FAKE TYPE", "light", True)
+        self.assertIn("␣", alt_html)
+        self.assertIn("font-weight:bold", alt_html)
+        self.assertIn("FAKE", ref_html)
+
+        queue = self.tmp / "review_queue.jsonl"
+        write_queue(queue, [
+            make_item("c1", alt="A  B", ref="A B"),
+            make_item("c2", alt="C  D", ref="C D"),
+        ])
+        self.assertTrue(self.page.load_queue(queue))
+        self.page.decide_current("accept_fix")
+        self.assertEqual(len(self.page._filtered), 2)
+        self.page._select_status_chip("open")
+        self.assertEqual([item["candidate_id"] for item in self.page._filtered], ["c2"])
+        self.page._select_status_chip("decided")
+        self.assertEqual([item["candidate_id"] for item in self.page._filtered], ["c1"])
+        self.page._select_status_chip("all")
+        self.assertEqual(len(self.page._filtered), 2)
+
     def test_main_window_gets_audit_tab_without_changing_tools(self):
         from sortiton.gui_qt import window as window_module
 
@@ -384,10 +491,13 @@ class AuditReviewPageTests(unittest.TestCase):
             window._show_page("audit")
             self.app.processEvents()
             self.assertTrue(window._holders["audit"].isVisible())
+            self.assertIs(window._workspace.currentWidget(), window._holders["audit"])
+            self.assertEqual(window._audit_page._theme, window._theme)
             self.assertFalse(window._preview_card.isVisible())
             window._show_page("tags")
             self.app.processEvents()
             self.assertTrue(window._preview_card.isVisible())
+            self.assertIs(window._workspace.currentWidget(), window._splitter)
             signature = window._signature("audit")
             self.assertEqual(signature[0], "audit")
         finally:

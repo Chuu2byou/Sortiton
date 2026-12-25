@@ -165,7 +165,27 @@ def blend(base: str, tint: str, amount: float) -> str:
 def selection_background(theme: str) -> str:
     """A selected row: accent tint, clearly apart from card and alternate row."""
     c = palette.colours(theme)
-    return blend(c["CARD"], c["ACCENT"], 0.30 if theme == "dark" else 0.16)
+    return blend(c["CARD"], c["ACCENT"], 0.24 if theme == "dark" else 0.12)
+
+
+def diff_colours(theme: str) -> dict[str, str]:
+    """Semantic background/foreground tints for inline character-level diffs."""
+    c = palette.colours(theme)
+    dark = theme == "dark"
+    return {
+        "del_bg": blend(c["CARD"], c["RED"], 0.30 if dark else 0.16),
+        "del_fg": c["RED"],
+        "add_bg": blend(c["CARD"], c["GREEN"], 0.28 if dark else 0.16),
+        "add_fg": c["GREEN"],
+        "space_bg": blend(c["CARD"], c["ACCENT"], 0.24 if dark else 0.13),
+        "space_fg": c["ACCENT"],
+        "ctrl_bg": blend(c["CARD"], c["RED"], 0.30 if dark else 0.16),
+        "ctrl_fg": c["RED"],
+        "warn_bg": blend(c["CARD"], c["YELLOW"], 0.24 if dark else 0.14),
+        "warn_fg": c["YELLOW"],
+        "ok_bg": blend(c["CARD"], c["GREEN"], 0.22 if dark else 0.14),
+        "muted_bg": blend(c["CARD"], c["TEXT_MUTED"], 0.18 if dark else 0.10),
+    }
 
 
 def style_sheet(theme: str, scale: float | None = None) -> str:
@@ -202,6 +222,181 @@ def style_sheet(theme: str, scale: float | None = None) -> str:
         color: {c['TEXT']};
         font-weight: bold;
         font-size: {sizes['section']}pt;
+    }}
+    QFrame#AuditBox {{
+        background: {c['SURFACE']};
+        border: 1px solid {c['BORDER_SOFT']};
+        border-radius: {radius}px;
+    }}
+    QFrame#AuditHeroBox {{
+        background: {c['CARD']};
+        border: 1px solid {c['BORDER']};
+        border-radius: {radius}px;
+    }}
+    QFrame#AuditWarnBanner {{
+        background: {warn_bg};
+        border: 1px solid {c['YELLOW']};
+        border-radius: {radius}px;
+    }}
+    QFrame#AuditSetupStrip {{
+        background: {c['SURFACE']};
+        border: 1px solid {c['BORDER_SOFT']};
+        border-radius: {radius}px;
+    }}
+    QFrame#AuditFooter {{
+        background: {c['CARD']};
+        border-top: 1px solid {c['BORDER']};
+    }}
+    QFrame#AuditDivider {{ background: {c['BORDER_SOFT']}; border: none; max-height: 1px; }}
+    QLabel#AuditAltTag {{
+        background: {blend(c['CARD'], c['RED'], 0.26 if theme == 'dark' else 0.14)};
+        color: {c['RED']};
+        font-weight: bold;
+        border-radius: {p(4)}px;
+        padding: {p(2)}px {p(6)}px;
+    }}
+    QLabel#AuditRefTag {{
+        background: {ok_bg};
+        color: {c['GREEN']};
+        font-weight: bold;
+        border-radius: {p(4)}px;
+        padding: {p(2)}px {p(6)}px;
+    }}
+    QLabel#AuditMetaChip {{
+        background: {muted_bg};
+        color: {c['TEXT_MUTED']};
+        border-radius: {p(4)}px;
+        padding: {p(2)}px {p(7)}px;
+    }}
+    QLabel#AuditWarnChip {{
+        background: {warn_bg};
+        color: {c['YELLOW']};
+        border-radius: {p(4)}px;
+        padding: {p(2)}px {p(7)}px;
+    }}
+    QLabel#AuditOkChip {{
+        background: {ok_bg};
+        color: {c['GREEN']};
+        border-radius: {p(4)}px;
+        padding: {p(2)}px {p(7)}px;
+    }}
+    QLabel#AuditCardTitle {{
+        color: {c['TEXT_MUTED']};
+        font-weight: bold;
+        font-size: {sizes['label']}pt;
+    }}
+    QListWidget#AuditList {{
+        background: {c['CARD']};
+        border: 1px solid {c['BORDER_SOFT']};
+        border-radius: {radius}px;
+        outline: none;
+        padding: {p(2)}px;
+    }}
+    QListWidget#AuditList::item {{
+        border: none;
+        padding: 0;
+        background: transparent;
+    }}
+    QListWidget#AuditList::item:selected {{
+        background: transparent;
+        color: {c['TEXT']};
+    }}
+    QPushButton#Chip {{
+        background: {c['SURFACE']};
+        border: 1px solid {c['BORDER_SOFT']};
+        border-radius: {p(6)}px;
+        color: {c['TEXT_MUTED']};
+        padding: {p(2)}px {p(6)}px;
+        min-height: {p(24) - 2}px;
+        font-size: {sizes['small']}pt;
+    }}
+    QPushButton#Chip:hover {{
+        background: {c['FIELD_ACTIVE']};
+        color: {c['TEXT']};
+    }}
+    QPushButton#Chip:checked {{
+        background: {selection_background(theme)};
+        border-color: {c['ACCENT']};
+        color: {c['ACCENT']};
+        font-weight: bold;
+    }}
+    QPushButton#Compact {{
+        background: {c['SURFACE']};
+        border: 1px solid {c['BORDER']};
+        border-radius: {p(6)}px;
+        color: {c['TEXT']};
+        padding: {p(3)}px {p(8)}px;
+        min-height: {p(28) - 2}px;
+        font-size: {sizes['small']}pt;
+    }}
+    QPushButton#Compact:hover {{ background: {c['FIELD_ACTIVE']}; }}
+    QPushButton#Compact:checked {{
+        background: {selection_background(theme)};
+        border-color: {c['ACCENT']};
+        color: {c['ACCENT']};
+    }}
+    QPushButton#IconBtn {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: {p(6)}px;
+        color: {c['TEXT_MUTED']};
+        padding: {p(2)}px;
+        min-height: {p(28) - 2}px;
+    }}
+    QPushButton#IconBtn:hover {{
+        background: {c['SURFACE']};
+        border-color: {c['BORDER_SOFT']};
+        color: {c['TEXT']};
+    }}
+    QPushButton#IconBtn:checked {{
+        background: {selection_background(theme)};
+        border-color: {c['ACCENT']};
+        color: {c['ACCENT']};
+    }}
+    QPushButton#IconBtn:disabled {{ color: {c['TEXT_DISABLED']}; }}
+    QPushButton#KeyBtn {{
+        background: {c['SURFACE']};
+        border: 1px solid {c['BORDER']};
+        border-radius: {radius}px;
+        padding: {p(4)}px {p(8)}px;
+        min-height: {control_body}px;
+        color: {c['TEXT']};
+    }}
+    QPushButton#KeyBtn:hover {{ background: {c['FIELD_ACTIVE']}; }}
+    QPushButton#KeyBtn:disabled {{
+        color: {c['TEXT_DISABLED']};
+        border-color: {c['BORDER_SOFT']};
+    }}
+    QPushButton#KeyBtn::menu-indicator {{ image: none; width: 0; }}
+    QMenu {{
+        background: {c['CARD']};
+        color: {c['TEXT']};
+        border: 1px solid {c['BORDER']};
+        border-radius: {radius}px;
+        padding: {p(4)}px;
+    }}
+    QMenu::item {{
+        padding: {p(6)}px {p(14)}px;
+        border-radius: {p(4)}px;
+    }}
+    QMenu::item:selected {{
+        background: {selection_background(theme)};
+        color: {c['TEXT']};
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background: {c['BORDER_SOFT']};
+        margin: {p(4)}px {p(6)}px;
+    }}
+    QProgressBar#AuditProgress {{
+        background: {c['BORDER_SOFT']};
+        border: none;
+        border-radius: {p(4)}px;
+        max-height: {p(8)}px;
+    }}
+    QProgressBar#AuditProgress::chunk {{
+        background: {c['ACCENT']};
+        border-radius: {p(4)}px;
     }}
     QLabel#Title {{
         color: {c['TEXT']};
@@ -372,17 +567,17 @@ def style_sheet(theme: str, scale: float | None = None) -> str:
         padding: {p(6)}px {p(8)}px;
     }}
 
-    QTreeWidget, QTableWidget, QTableView {{
+    QTreeWidget, QTableWidget, QTableView, QListWidget {{
         background: {c['CARD']};
         alternate-background-color: {c['SURFACE']};
         border: none;
         gridline-color: transparent;
         outline: none;
     }}
-    QTreeWidget::item, QTableWidget::item, QTableView::item {{
+    QTreeWidget::item, QTableWidget::item, QTableView::item, QListWidget::item {{
         padding: {p(3)}px {p(4)}px;
     }}
-    QTreeWidget::item:selected, QTableWidget::item:selected, QTableView::item:selected {{
+    QTreeWidget::item:selected, QTableWidget::item:selected, QTableView::item:selected, QListWidget::item:selected {{
         background: {selected_bg};
         color: {c['TEXT']};
     }}
@@ -438,8 +633,15 @@ def style_sheet(theme: str, scale: float | None = None) -> str:
     QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
     QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: none; }}
 
-    QSplitter::handle {{ background: {c['BORDER']}; }}
-    QSplitter::handle:horizontal {{ width: 1px; }}
+    QSplitter::handle {{ background: transparent; }}
+    QSplitter::handle:horizontal {{
+        width: {p(5)}px;
+        background: transparent;
+        border-left: 1px solid {c['BORDER_SOFT']};
+    }}
+    QSplitter::handle:horizontal:hover {{
+        border-left: 2px solid {c['ACCENT']};
+    }}
     QToolTip {{
         background: {c['CARD']};
         color: {c['TEXT']};
@@ -498,5 +700,5 @@ def app_fonts(app: QApplication) -> dict[str, QFont]:
 
 __all__ = ["CONTROL_HEIGHT", "CONTROL_RADIUS", "FONT_SIZES", "SCALE_VARIABLE",
            "apply", "apply_palette", "app_fonts", "blend", "control_height",
-           "font_sizes", "fonts", "px", "pxf", "resolve_scale",
-           "scale_for_desktop", "style_sheet", "ui_scale"]
+           "diff_colours", "font_sizes", "fonts", "px", "pxf", "resolve_scale",
+           "scale_for_desktop", "selection_background", "style_sheet", "ui_scale"]

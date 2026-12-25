@@ -73,9 +73,15 @@ stehen im Juror-Snapshot und aggregiert in `summary.json` unter `juror_usage`.
 `sortiton-gui` bzw. `python3 sortiton_qt.py` öffnet zusätzlich den Tab
 **Audit Review**; die bestehenden Tabs und Workflows bleiben unverändert.
 
-- **Queue öffnen:** `review_queue.jsonl` wählen; `feedback.jsonl`,
+- **Queue öffnen/vorbelegen:** Beim Start wird der zuletzt geöffnete Pfad bzw.
+  `SORTITON_AUDIT_QUEUE` (falls gesetzt) vorbelegt; eine bekannte lokale
+  Dry-Run-Queue wird bei Existenz direkt geladen. `feedback.jsonl`,
   `allowlist.proposed.toml` und `auto_suggest.jsonl` werden im selben Ordner
-  abgeleitet (die ersten beiden Pfade sind editierbar).
+  abgeleitet und vorbelegt (die ersten beiden Pfade sind editierbar);
+  `summary.json` und Verbindungsdaten (Endpoint/Modell/Key-Env, ohne Key) werden
+  nur angezeigt. In kleinen Fenstern lassen sich Pfade, Zusammenfassung und
+  Filter über **Filter/Pfade** ein-/ausblenden; die Detailansicht scrollt
+  eigenständig, die Entscheidungsleiste bleibt unten sichtbar.
 - **Resume:** vorhandene `feedback.jsonl` wird gelesen; je `candidate_id`
   zählt die neueste Entscheidung. Die Datei bleibt append-only.
 - **Filter/Sortierung:** Status, Regel (mit Anzahl), Feld, Juror-`decision`

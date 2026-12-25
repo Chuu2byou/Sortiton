@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QScrollArea, QSplitter, QVBoxLayout, QWidget,
+    QScrollArea, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .. import config, feature_form, i18n, palette, preview, rules, settings
@@ -188,6 +188,7 @@ class MainWindow(QMainWindow):
         return row
 
     def _build_workspace(self) -> QWidget:
+        self._workspace = QStackedWidget()
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(max(1, theme.px(1)))
         splitter.setChildrenCollapsible(False)
@@ -223,7 +224,8 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([theme.px(560), theme.px(620)])
         self._splitter = splitter
-        return splitter
+        self._workspace.addWidget(splitter)
+        return self._workspace
 
     def _build_preview(self) -> QWidget:
         holder = QWidget()
@@ -518,12 +520,13 @@ class MainWindow(QMainWindow):
         audit_holder = QWidget()
         audit_holder.setObjectName("Card")
         audit_layout = QVBoxLayout(audit_holder)
-        audit_layout.setContentsMargins(0, 0, 0, 0)
+        audit_layout.setContentsMargins(0, theme.px(10), 0, theme.px(6))
         audit_layout.setSpacing(0)
         self._audit_page = AuditReviewPage(audit_holder)
+        self._audit_page.set_theme(self._theme)
         audit_layout.addWidget(self._audit_page)
         audit_holder.setVisible(False)
-        self._scroll_layout.addWidget(audit_holder)
+        self._workspace.addWidget(audit_holder)
         self._holders["audit"] = audit_holder
         self._holders["tools"] = self._build_tools_page()
         self._show_page(self._current_page())
@@ -760,6 +763,10 @@ class MainWindow(QMainWindow):
             self._switching = False
         for key, holder in self._holders.items():
             holder.setVisible(key == page_key)
+        if page_key == "audit":
+            self._workspace.setCurrentWidget(self._holders["audit"])
+        else:
+            self._workspace.setCurrentWidget(self._splitter)
         self._preview_card.setVisible(page_key != "audit")
         self._build_actions()
         self._scroll.verticalScrollBar().setValue(0)

@@ -192,14 +192,134 @@ def _edit(painter: QPainter, colour: str) -> None:
     painter.drawPath(path)
 
 
+def _arrow_up(painter: QPainter, colour: str) -> None:
+    painter.drawLine(QPointF(8.0, 12.8), QPointF(8.0, 3.4))
+    painter.drawLine(QPointF(4.4, 7.0), QPointF(8.0, 3.4))
+    painter.drawLine(QPointF(11.6, 7.0), QPointF(8.0, 3.4))
+
+
+def _arrow_down(painter: QPainter, colour: str) -> None:
+    painter.drawLine(QPointF(8.0, 3.2), QPointF(8.0, 12.6))
+    painter.drawLine(QPointF(4.4, 9.0), QPointF(8.0, 12.6))
+    painter.drawLine(QPointF(11.6, 9.0), QPointF(8.0, 12.6))
+
+
+def _skip_forward(painter: QPainter, colour: str) -> None:
+    path = QPainterPath()
+    path.moveTo(3.2, 3.8)
+    path.lineTo(9.4, 8.0)
+    path.lineTo(3.2, 12.2)
+    path.closeSubpath()
+    painter.drawPath(path)
+    painter.drawLine(QPointF(12.2, 3.8), QPointF(12.2, 12.2))
+
+
+def _sliders(painter: QPainter, colour: str) -> None:
+    for y, knob in ((4.2, 6.2), (8.0, 10.2), (11.8, 5.4)):
+        painter.drawLine(QPointF(2.4, y), QPointF(13.6, y))
+        painter.save()
+        painter.setBrush(QColor(colour))
+        painter.drawEllipse(QPointF(knob, y), 1.4, 1.4)
+        painter.restore()
+
+
+def _chart(painter: QPainter, colour: str) -> None:
+    painter.drawLine(QPointF(2.4, 13.0), QPointF(13.6, 13.0))
+    painter.drawLine(QPointF(4.8, 13.0), QPointF(4.8, 8.4))
+    painter.drawLine(QPointF(8.0, 13.0), QPointF(8.0, 4.0))
+    painter.drawLine(QPointF(11.2, 13.0), QPointF(11.2, 6.4))
+
+
+def _search(painter: QPainter, colour: str) -> None:
+    painter.drawEllipse(QPointF(7.0, 7.0), 4.2, 4.2)
+    painter.drawLine(QPointF(10.2, 10.2), QPointF(13.4, 13.4))
+
+
+def _copy(painter: QPainter, colour: str) -> None:
+    painter.drawRoundedRect(QRectF(5.6, 5.6, 7.8, 8.0), 1.2, 1.2)
+    path = QPainterPath()
+    path.moveTo(4.0, 10.4)
+    path.lineTo(3.2, 10.4)
+    path.cubicTo(2.7, 10.4, 2.4, 10.0, 2.4, 9.4)
+    path.lineTo(2.4, 3.4)
+    path.cubicTo(2.4, 2.8, 2.8, 2.4, 3.4, 2.4)
+    path.lineTo(9.4, 2.4)
+    path.cubicTo(10.0, 2.4, 10.4, 2.8, 10.4, 3.4)
+    path.lineTo(10.4, 4.0)
+    painter.drawPath(path)
+
+
+def _check(painter: QPainter, colour: str) -> None:
+    painter.drawLine(QPointF(2.8, 8.4), QPointF(6.4, 12.0))
+    painter.drawLine(QPointF(6.4, 12.0), QPointF(13.2, 4.2))
+
+
+def _close(painter: QPainter, colour: str) -> None:
+    painter.drawLine(QPointF(4.0, 4.0), QPointF(12.0, 12.0))
+    painter.drawLine(QPointF(12.0, 4.0), QPointF(4.0, 12.0))
+
+
+def _shield(painter: QPainter, colour: str) -> None:
+    path = QPainterPath()
+    path.moveTo(8.0, 2.2)
+    path.lineTo(13.0, 4.2)
+    path.lineTo(13.0, 8.4)
+    path.cubicTo(13.0, 11.4, 10.6, 13.0, 8.0, 14.0)
+    path.cubicTo(5.4, 13.0, 3.0, 11.4, 3.0, 8.4)
+    path.lineTo(3.0, 4.2)
+    path.closeSubpath()
+    painter.drawPath(path)
+
+
+def _clock(painter: QPainter, colour: str) -> None:
+    painter.drawEllipse(QPointF(8.0, 8.0), 5.6, 5.6)
+    painter.drawLine(QPointF(8.0, 4.8), QPointF(8.0, 8.2))
+    painter.drawLine(QPointF(8.0, 8.2), QPointF(10.6, 9.8))
+
+
+def _warning(painter: QPainter, colour: str) -> None:
+    path = QPainterPath()
+    path.moveTo(8.0, 2.4)
+    path.lineTo(14.0, 13.0)
+    path.lineTo(2.0, 13.0)
+    path.closeSubpath()
+    painter.drawPath(path)
+    painter.drawLine(QPointF(8.0, 6.2), QPointF(8.0, 9.4))
+    painter.drawPoint(QPointF(8.0, 11.2))
+
+
+def _chevron_down(painter: QPainter, colour: str) -> None:
+    painter.drawLine(QPointF(4.0, 6.2), QPointF(8.0, 10.2))
+    painter.drawLine(QPointF(8.0, 10.2), QPointF(12.0, 6.2))
+
+
+def _chevron_right(painter: QPainter, colour: str) -> None:
+    painter.drawLine(QPointF(6.2, 4.0), QPointF(10.2, 8.0))
+    painter.drawLine(QPointF(10.2, 8.0), QPointF(6.2, 12.0))
+
+
 _DRAW = {
+    "arrow_down": _arrow_down,
+    "arrow_up": _arrow_up,
+    "chart": _chart,
+    "check": _check,
+    "chevron_down": _chevron_down,
+    "chevron_right": _chevron_right,
+    "clock": _clock,
+    "close": _close,
+    "copy": _copy,
     "edit": _edit,
     "file": _file,
     "folder": _folder,
     "gear": _gear,
     "list": _list,
     "refresh": _refresh,
+    "search": _search,
+    "shield": _shield,
+    "skip_forward": _skip_forward,
+    "sliders": _sliders,
     "undo": _undo,
+    "warning": _warning,
 }
 
 __all__ = ["GAP", "SIZE", "icon"]
